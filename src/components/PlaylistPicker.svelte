@@ -9,7 +9,7 @@
   let name = $state('');
   const items = $derived(app.pickFor ?? []);
 
-  onMount(async () => { try { lists = await api.playlists(); } catch (e) { lists = []; app.toast(errText(e), 'error'); } });
+  onMount(async () => { try { lists = (await api.playlists()).filter((p) => !p.smart); } catch (e) { lists = []; app.toast(errText(e), 'error'); } });
 
   function close() { app.pickFor = null; }
 

@@ -1,5 +1,5 @@
 //! Lyrics: LRCLIB synced first (tolerant matching), then YouTube Music's own lyrics, then nothing.
-//! Optional Persian translation line per lyric line (keyless Google Translate endpoint), cached.
+//! The Persian translation line lives in translate.rs (Gemini -> Google Translate chain).
 //!
 //! The LRC parser, title/artist cleaning, candidate list and search scoring are ported from
 //! Dualyrics (https://github.com/morpheusadam/Dualyrics, MIT License,
@@ -16,8 +16,6 @@ use crate::net::Net;
 
 const API: &str = "https://lrclib.net/api";
 const UA: &str = "Nava/0.1 (desktop music player)";
-const FREE_URL: &str = "https://translate.googleapis.com/translate_a/single";
-const FREE_CHARS: usize = 1800;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LyricLine {
@@ -269,78 +267,6 @@ pub async fn lrclib(net: &Net, title: &str, artist: &str, album: &str, duration:
         }
     }
     Ok(plain)
-}
-
-// ---------------------------------------------------------------- Persian translation (Dualyrics FreeGoogle)
-
-async fn translate_one(net: &Net, text: &str, target: &str) -> Result<(String, String)> {
-    let mut url = url::Url::parse(FREE_URL)?;
-    url.query_pairs_mut().append_pair("client", "gtx").append_pair("sl", "auto").append_pair("tl", target).append_pair("dt", "t").append_pair("q", text);
-    // Google rate-limits busy exits (HTTP 429): try the active lane first, then the other lanes.
-    let mut r = net.send(|c| c.get(url.as_str()).timeout(Duration::from_secs(15))).await?;
-    if r.status().as_u16() == 429 {
-        for p in net.meta_order() {
-            match net.client_for(&p).get(url.as_str()).timeout(Duration::from_secs(15)).send().await {
-                Ok(x) if x.status().is_success() => {
-                    r = x;
-                    break;
-                }
-                _ => continue,
-            }
-        }
-    }
-    if !r.status().is_success() {
-        return Err(anyhow!("translate HTTP {}", r.status()));
-    }
-    let j: Value = r.json().await?;
-    let out: String = j.get(0).and_then(Value::as_array).map(|a| a.iter().filter_map(|seg| seg.get(0).and_then(Value::as_str)).collect()).unwrap_or_default();
-    let detected = j.get(2).and_then(Value::as_str).unwrap_or("").to_string();
-    Ok((out, detected))
-}
-
-/// Translates lines (one output per input, same order). Empty lines stay empty; songs already in
-/// the target language return an empty list (nothing to show).
-pub async fn translate(net: &Net, lines: &[String], target: &str) -> Result<Vec<String>> {
-    let mut uniq: Vec<String> = vec![];
-    for l in lines.iter().filter(|l| !l.trim().is_empty()) {
-        if !uniq.contains(l) {
-            uniq.push(l.clone());
-        }
-    }
-    if uniq.is_empty() {
-        return Ok(vec![]);
-    }
-    let mut chunks: Vec<Vec<String>> = vec![vec![]];
-    let mut size = 0;
-    for l in &uniq {
-        if chunks.last().is_some_and(|c| !c.is_empty()) && size + l.len() + 1 > FREE_CHARS {
-            chunks.push(vec![]);
-            size = 0;
-        }
-        if let Some(c) = chunks.last_mut() {
-            c.push(l.clone());
-        }
-        size += l.len() + 1;
-    }
-    let mut done: Vec<String> = vec![];
-    for ch in chunks.into_iter().filter(|c| !c.is_empty()) {
-        let (text, det) = translate_one(net, &ch.join("\n"), target).await?;
-        if det == target {
-            return Ok(vec![]);
-        }
-        let parts: Vec<String> = text.split('\n').map(|s| s.trim().to_string()).collect();
-        if parts.len() == ch.len() {
-            done.extend(parts);
-        } else {
-            for l in &ch {
-                done.push(translate_one(net, l, target).await.map(|r| r.0.trim().to_string()).unwrap_or_default());
-            }
-        }
-    }
-    Ok(lines
-        .iter()
-        .map(|l| if l.trim().is_empty() { String::new() } else { uniq.iter().position(|u| u == l).and_then(|p| done.get(p).cloned()).unwrap_or_default() })
-        .collect())
 }
 
 #[cfg(test)]

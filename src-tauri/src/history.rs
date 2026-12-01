@@ -168,6 +168,19 @@ impl Library {
         rows.into_iter().filter_map(|(id, last, n)| Some(HistoryEntry { item: self.item_for(&id)?, last, count: n as usize })).collect()
     }
 
+    /// Play stats of every track with history, in one query (MIX / preference scores).
+    pub fn all_stats(&self) -> std::collections::HashMap<String, PlayStats> {
+        let db = self.db.lock();
+        let Ok(mut s) = db.prepare("SELECT track_id, MAX(started), COUNT(*), COALESCE(SUM(completed=0),0), COALESCE(SUM(completed),0) FROM play_history GROUP BY track_id") else {
+            return Default::default();
+        };
+        s.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, PlayStats { last_played: r.get(1)?, total: r.get::<_, i64>(2)? as u32, unfinished: r.get::<_, i64>(3)? as u32, completed: r.get::<_, i64>(4)? as u32 }))
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+
     pub fn stats(&self, id: &str) -> PlayStats {
         self.db
             .lock()
@@ -458,6 +471,28 @@ mod tests {
         assert!(cleanup_reason(NOW, NOW - 30 * DAY, &few, false, &r()).is_none(), "under 8 unfinished plays");
         let liked_enough = PlayStats { last_played: Some(NOW - DAY), total: 20, unfinished: 9, completed: 11 };
         assert!(cleanup_reason(NOW, NOW - 30 * DAY, &liked_enough, false, &r()).is_none(), "55% finished stays");
+    }
+
+    /// End to end on a throwaway in-memory library: a favourite stamped 25 days ago (never played) is removed by
+    /// the 20-day rule, a fresh one stays, the removal is listed, and Restore brings it back with a new grace period.
+    #[test]
+    fn cleanup_end_to_end_fake_old_entry() {
+        let lib = crate::library::Library::open_memory().unwrap();
+        let item = |id: &str| Item { video_id: Some(id.into()), title: id.into(), ..Default::default() };
+        lib.set_favorite(&item("old00000000"), true);
+        lib.set_favorite(&item("new00000000"), true);
+        let old = now() as i64 - 25 * DAY;
+        lib.db.lock().execute("UPDATE favorites SET at=?1 WHERE track_id='old00000000'", [old]).unwrap();
+        lib.db.lock().execute("UPDATE track_meta SET added_at=?1 WHERE track_id='old00000000'", [old]).unwrap();
+        let (n, unlike) = lib.run_cleanup(&CleanupRules::default(), &[]);
+        assert_eq!((n, unlike.len()), (1, 0));
+        assert_eq!(lib.favorite_ids(), vec!["new00000000".to_string()]);
+        let removed = lib.removed();
+        assert_eq!(removed.len(), 1);
+        assert!(removed[0].reason.starts_with("Not played for 25 days"), "{}", removed[0].reason);
+        lib.restore(removed[0].id).unwrap();
+        assert!(lib.favorite_ids().contains(&"old00000000".to_string()));
+        assert_eq!(lib.run_cleanup(&CleanupRules::default(), &[]).0, 0, "restored song gets a fresh grace period");
     }
 
     #[test]

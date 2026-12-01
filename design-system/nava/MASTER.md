@@ -17,38 +17,35 @@
 
 ### Color Palette
 
+Matches `ref/hesam-target-design.png` (updated 2026-12-01). Tokens live in `src/app.css :root`; the accent is a user setting (`ACCENTS` in `src/lib/state.svelte.ts`, `applyAccent()` sets `--accent`, `--accent-soft`, `--on-accent`).
+
 | Role | Hex | CSS Variable |
 |------|-----|--------------|
-| Primary | `#1E1B4B` | `--color-primary` |
-| On Primary | `#FFFFFF` | `--color-on-primary` |
-| Secondary | `#4338CA` | `--color-secondary` |
-| On Secondary | `#FFFFFF` | `--color-on-secondary` |
-| Accent/CTA | `#22C55E` | `--color-accent` |
-| On Accent/CTA | `#0F172A` | `--color-on-accent` |
-| Background | `#0F0F23` | `--color-background` |
-| Foreground | `#F8FAFC` | `--color-foreground` |
-| Card | `#1B1B30` | `--color-card` |
-| Card Foreground | `#F8FAFC` | `--color-card-foreground` |
-| Muted | `#27273B` | `--color-muted` |
-| Muted Foreground | `#94A3B8` | `--color-muted-foreground` |
-| Border | `#312E81` | `--color-border` |
-| Destructive | `#EF4444` | `--color-destructive` |
-| On Destructive | `#000000` | `--color-on-destructive` |
-| Ring | `#FFFFFF` | `--color-ring` |
+| Background (main) | `#16171B` | `--bg` |
+| Sidebar / player bar | `#0E0F12` | `--sidebar-bg` |
+| Surface (cards, panels) | `#1E1F24` | `--surface` |
+| Surface 2 (rows, inputs) | `#26272D` | `--surface-2` |
+| Elevated (menus) | `#2E2F36` | `--elevated` |
+| Border | `rgba(255,255,255,.07)` / strong `.13` | `--border` / `--border-strong` |
+| Text | `#F3F4F6` | `--text` |
+| Muted text | `#A3A6B0` | `--muted` |
+| Subtle text | `#70737D` | `--subtle` |
+| Accent (default Mint) | `#2EE6A6` | `--accent` |
+| Accent soft (active bg) | `rgba(46,230,166,.14)` | `--accent-soft` |
+| On accent | `#04140D` (mint) / `#FFFFFF` (pink) | `--on-accent` |
+| Success / cached | `#2EE6A6` | `--turquoise` |
+| Star / smart | `#FFB547` | `--saffron` |
+| Danger | `#FF5A5F` | `--danger` |
 
-**Color Notes:** Dark audio + play green
+Accent options: **Mint (default)**, Pomegranate pink `#FF3D6E` (the old default), Turquoise, Saffron, Violet. Never hard-code white text on the accent: use `--on-accent`.
 
 ### Typography
 
-- **Heading Font:** Righteous
-- **Body Font:** Poppins
-- **Mood:** music, entertainment, fun, energetic, bold, performance
-- **Google Fonts:** [Righteous + Poppins](https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Righteous&display=swap)
-
-**CSS Import:**
-```css
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Righteous&display=swap');
-```
+- **Display font:** Outfit 500-800 (bold geometric, SIL OFL, bundled via `@fontsource/outfit`) as `--font-display`: page titles, hero title, section titles, card titles.
+- **Body font:** Inter 400-700 as `--font`.
+- **Persian fallback:** Vazirmatn 400/600 (in both stacks); use `dir="auto"` on user/YouTube text.
+- Hero title 32-56px / 800 / line-height 1.02; page title 30px / 700; section title 19px / 600; body 13.5-14px; labels 11px uppercase 700 letter-spacing .1em.
+- All fonts are bundled (no Google Fonts requests at runtime).
 
 ### Spacing Variables
 
@@ -167,21 +164,20 @@
 
 ## Style Guidelines
 
-**Style:** Dark Mode (OLED)
+**Style:** Dark charcoal + mint, flat surfaces, large rounded cards (12-18px), no glow, no gradients on chrome.
 
-**Keywords:** Dark theme, low light, high contrast, deep black, midnight blue, eye-friendly, OLED, night mode, power efficient
+### App layout (ref/hesam-target-design.png)
 
-**Best For:** Night-mode apps, coding platforms, entertainment, eye-strain prevention, OLED devices, low-light
-
-**Key Effects:** Minimal glow (text-shadow: 0 0 10px), dark-to-light transitions, low white emission, high readability, visible focus
+- **Top bar** (52px, `--bg`): brand block the width of the sidebar (logo + "Nava" in Outfit 800) · back/forward round buttons · wide search (max 560px, 38px, radius 10) · right: proxy pill, Web mode, Downloads (badge), bell (Smart-cleanup notice), Settings, avatar · window controls.
+- **Sidebar** (`--sidebar-bg`, 232px / 68px collapsed): sections **Browse music** (Discover, Genres & moods, Top charts, Radio), **Your music** (Favourites, Liked, Last listened, Local files, Downloaded, Server), **Your playlists** ("+ New playlist" in accent, then local, smart and YouTube playlists). Active item = accent icon + accent text + 3px accent bar on the left edge. Collapse button at the bottom.
+- **Home:** Feature banner (chip with the shelf name, huge Outfit title, muted subtitle, accent PLAY pill, round save + share buttons, large cover on the right fading into the surface) · **Discover more** (3 wide image cards: Top charts, Genres & moods, Radio) · genre/mood chips · **Made for you** wide cards with stacked covers (smart playlists) · YouTube Music shelves. Everything comes from real data; never placeholder text.
+- **Player bar** (76px, `--sidebar-bg`): cover 48px + title/artist + like/star on the left; prev / outlined round play-pause (38px, 2px border) / next with a thin 3px progress line (5px on hover) in the centre; shuffle, repeat, separator, volume, visualizer, lyrics, queue on the right.
+- **Settings:** left category nav with icons (Account, Network, Playback, Lyrics, Library, Servers, Downloads & cache, Appearance, Pet, About) + search box that filters categories by keyword; each category = title + one-line help + grouped cards; every change saves instantly with a "Saved" toast; "Reset section" restores defaults (with confirm).
+- **Chips:** radius 8px, `--surface`; selected = accent background + `--on-accent`.
 
 ### Page Pattern
 
-**Pattern Name:** Feature-Rich Showcase
-
-- **Conversion Strategy:** Clear feature hierarchy. One key message per card. Strong CTA repetition.
-- **CTA Placement:** Hero (sticky) + After features + Bottom
-- **Section Order:** Hero (value prop) > Feature grid/cards (4-6) > Use cases or benefits > Social proof or logos > CTA
+Desktop app pages: page title (Outfit) > primary actions > content grid/list. Cards 168px+ grid; wide cards 290px+.
 
 ---
 

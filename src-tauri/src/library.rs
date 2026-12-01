@@ -18,8 +18,9 @@ pub const EXTS: &[&str] = &["mp3", "m4a", "opus", "ogg", "flac", "wav"];
 pub const PREFIX: &str = "local:";
 pub const ART_PREFIX: &str = "local-art:";
 
+/// True for every id that is not a YouTube video id (local files and personal-server tracks).
 pub fn is_local(id: &str) -> bool {
-    id.starts_with(PREFIX)
+    id.starts_with(PREFIX) || id.starts_with(crate::subsonic::PREFIX) || id.starts_with(crate::radio::PREFIX)
 }
 
 pub fn mime_for(path: &Path) -> &'static str {
@@ -57,6 +58,23 @@ pub struct PlaylistInfo {
     pub thumbnail: Option<String>,
     /// Smart-playlist rule (most, recent, offline, repeat, persian); None = manual.
     pub smart: Option<String>,
+    /// Up to 4 distinct cover thumbnails (stacked-cover cards).
+    #[serde(default)]
+    pub covers: Vec<String>,
+}
+
+/// Up to 4 distinct thumbnails from a track list.
+pub fn covers_of(items: &[Item]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in items.iter().filter_map(|i| i.thumbnail.as_ref()) {
+        if !out.contains(t) {
+            out.push(t.clone());
+            if out.len() == 4 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 pub struct Library {
@@ -153,7 +171,16 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 
 impl Library {
     pub fn open() -> Result<Self> {
-        let conn = Connection::open(paths::db_path())?;
+        Self::with_conn(Connection::open(paths::db_path())?)
+    }
+
+    /// In-memory library for tests (same schema, nothing touches the user's database).
+    #[cfg(test)]
+    pub fn open_memory() -> Result<Self> {
+        Self::with_conn(Connection::open_in_memory()?)
+    }
+
+    fn with_conn(conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS local_tracks (
@@ -320,6 +347,7 @@ impl Library {
                 yt_id: r.get(2)?,
                 count: items.len(),
                 thumbnail: items.iter().find_map(|i| i.thumbnail.clone()),
+                covers: covers_of(&items),
                 smart: r.get(4)?,
             })
         })
@@ -338,7 +366,7 @@ impl Library {
             "INSERT INTO local_playlists(id,name,yt_id,items_json,created,updated) VALUES(?1,?2,?3,?4,?5,?5)",
             params![id, name, yt_id, serde_json::to_string(&items)?, now() as i64],
         )?;
-        Ok(PlaylistInfo { id, name: name.into(), count: items.len(), yt_id, thumbnail: items.iter().find_map(|i| i.thumbnail.clone()), smart: None })
+        Ok(PlaylistInfo { id, name: name.into(), count: items.len(), yt_id, thumbnail: items.iter().find_map(|i| i.thumbnail.clone()), covers: covers_of(&items), smart: None })
     }
 
     pub fn rename(&self, id: &str, name: &str) -> Result<()> {

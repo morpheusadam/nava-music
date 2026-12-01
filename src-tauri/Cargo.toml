@@ -1,6 +1,6 @@
 [package]
 name = "nava"
-version = "0.1.0"
+version = "0.2.0"
 description = "Nava - a fast, proxy-aware YouTube Music desktop client"
 edition = "2021"
 default-run = "nava"
@@ -39,9 +39,12 @@ regex = "1"
 strsim = "0.11"
 base64 = "0.22"
 windows = { version = "0.58", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 4
+lto = true
+codegen-units = 1
+panic = "unwind"  # keep: a panicking task must not take the player down
 strip = true

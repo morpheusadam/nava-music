@@ -64,6 +64,8 @@ pub fn build_client(profile: Option<&ProxyProfile>) -> reqwest::Client {
         .pool_idle_timeout(Duration::from_secs(60))
         .gzip(true);
     if let Some(url) = profile.and_then(|p| p.url()) {
+        // socks5h: let the proxy resolve host names (local DNS for YouTube hosts is often blocked or poisoned).
+        let url = url.replacen("socks5://", "socks5h://", 1);
         match reqwest::Proxy::all(&url) {
             Ok(px) => b = b.proxy(px),
             Err(e) => tracing::error!("invalid proxy url {url}: {e}"),
@@ -166,6 +168,7 @@ impl Net {
         c
     }
 
+    #[allow(dead_code)]
     pub fn auto_failover(&self) -> bool {
         self.settings.read().auto_failover
     }

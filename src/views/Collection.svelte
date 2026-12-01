@@ -6,9 +6,12 @@
   import Art from '../components/Art.svelte';
   import TrackList from '../components/TrackList.svelte';
   import Skeletons from '../components/Skeletons.svelte';
+  import Crumbs from '../components/Crumbs.svelte';
 
   let { id, kind, preset = null }: { id: string; kind: 'album' | 'playlist' | 'liked' | 'local'; preset?: Collection | null } = $props();
-  let col = $state<Collection | null>(preset);
+  const pageKey = `col:${kind}:${id}`;
+  // Remote albums/playlists come back from the page cache when navigating back (no refetch).
+  let col = $state<Collection | null>(preset ?? (kind === 'album' || kind === 'playlist' ? app.getPage<Collection>(pageKey) ?? null : null));
   let error = $state('');
 
   const total = $derived(col?.tracks.reduce((a, t) => a + (t.duration ?? 0), 0) ?? 0);
@@ -16,10 +19,16 @@
 
   async function load() {
     error = '';
-    try { col = kind === 'album' ? await api.album(id) : kind === 'liked' ? await api.likedSongs() : kind === 'local' ? await api.playlistGet(id) : await api.playlist(id); }
-    catch (e) { error = errText(e); api.log('warn', `${kind} ${id} load failed: ${error}`); }
+    try {
+      const c = kind === 'album' ? await api.album(id) : kind === 'liked' ? await api.likedSongs() : kind === 'local' ? await api.playlistGet(id) : await api.playlist(id);
+      col = c;
+      if (kind === 'album' || kind === 'playlist') app.setPage(pageKey, c);
+    } catch (e) { if (!col) error = errText(e); api.log('warn', `${kind} ${id} load failed: ${errText(e)}`); }
   }
   onMount(() => { if (!col) load(); });
+  // F5 / Ctrl+R: refetch, keeping the current list on screen until the new one arrives.
+  let seenTick = app.refreshTick;
+  $effect(() => { if (app.refreshTick !== seenTick) { seenTick = app.refreshTick; load(); } });
 
   $effect(() => {
     if (!app.cachedTick || !col) return;
@@ -69,10 +78,11 @@
   {:else if !col}
     <Skeletons kind="header" /><Skeletons kind="list" count={10} />
   {:else}
+    {#if kind !== 'liked'}<Crumbs label={col.title} />{/if}
     <header class="hero">
       <Art src={col.thumbnail} size={220} radius={14} />
       <div class="info">
-        <span class="kind">{kind === 'liked' ? 'Your library' : kind === 'local' ? 'Local playlist' : col.kind || kind}</span>
+        <span class="kind">{kind === 'liked' ? 'Your library' : col.kind === 'smartPlaylist' ? 'Smart playlist - updates itself' : kind === 'local' ? 'Local playlist' : col.kind || kind}</span>
         <h1>{col.title}</h1>
         <p class="muted">{col.subtitle}</p>
         <p class="subtle small">{col.tracks.length} tracks{total ? ` • ${fmtTime(total)}` : ''}{cachedN ? ` • ${cachedN} cached` : ''}{col.secondSubtitle ? ` • ${col.secondSubtitle}` : ''}</p>
@@ -82,7 +92,7 @@
           <button class="btn" onclick={() => player.addToQueue(col!.tracks)} disabled={!col.tracks.length}><ListPlus size={16} /> Queue</button>
           {#if kind !== 'local'}<button class="btn" onclick={downloadAll} disabled={!col.tracks.length}><Download size={16} /> Download all</button>{/if}
           {#if kind === 'playlist' || kind === 'album'}<button class="btn" onclick={copyLocal} disabled={!col.tracks.length} title="Copy into a local playlist that can also hold your local files"><Copy size={16} /> Save as local playlist</button>{/if}
-          {#if kind === 'local'}
+          {#if kind === 'local' && col.kind !== 'smartPlaylist'}
             <button class="btn" onclick={rename}><Pencil size={15} /> Rename</button>
             <button class="btn" onclick={remove}><Trash2 size={15} /> Delete</button>
           {/if}
@@ -92,7 +102,8 @@
     {#if col.description}<p class="desc muted">{col.description}</p>{/if}
     {#if col.tracks.length}
       {#if kind === 'local'}
-        <TrackList tracks={col.tracks} ytPlaylist={!!col.playlistId} onremove={removeAt} onmove={moveItem} />
+        {#if col.kind === 'smartPlaylist'}<TrackList tracks={col.tracks} />
+      {:else}<TrackList tracks={col.tracks} ytPlaylist={!!col.playlistId} onremove={removeAt} onmove={moveItem} />{/if}
       {:else}
         <TrackList tracks={col.tracks} numbered={kind === 'album'} showArt={kind !== 'album'} showAlbum={kind !== 'album'} />
       {/if}
@@ -106,7 +117,7 @@
   .hero { display: flex; gap: 28px; align-items: flex-end; margin-bottom: 24px; }
   .hero :global(.art) { box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
   .info { min-width: 0; }
-  .kind { font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--turquoise); }
+  .kind { font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); }
   h1 { font-size: 40px; letter-spacing: -0.03em; margin: 6px 0 8px; line-height: 1.1; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   p { margin: 0 0 4px; }
   .small { font-size: 13px; }

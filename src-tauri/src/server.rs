@@ -31,6 +31,10 @@ pub async fn serve(listener: std::net::TcpListener, state: Arc<AppState>) {
         .route("/img", get(img))
         .route("/local/:hex", get(local_audio))
         .route("/localart/:hex", get(local_art))
+        .route("/srv/:sid/:song", get(srv_audio))
+        .route("/srvart/:sid/:cover", get(srv_art))
+        .route("/radio/:uuid", get(radio_stream))
+        .route("/radioart", get(radio_art))
         .with_state(state);
     let listener = match tokio::net::TcpListener::from_std(listener) {
         Ok(l) => l,
@@ -238,6 +242,64 @@ async fn local_art(State(st): State<Arc<AppState>>, Path(hex): Path<String>, Que
     }
 }
 
+/// Personal-server audio (Subsonic stream.view), proxied directly (no proxy lanes) with Range passthrough.
+async fn srv_audio(State(st): State<Arc<AppState>>, Path((sid, song)): Path<(String, String)>, Query(q): Query<TokenQuery>, headers: HeaderMap) -> Response {
+    if q.t.as_deref() != Some(st.token.as_str()) {
+        return plain(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if !crate::subsonic::safe_id(&song) {
+        return plain(StatusCode::BAD_REQUEST, "bad id");
+    }
+    let Some(cfg) = crate::subsonic::find(&st, &sid) else { return plain(StatusCode::NOT_FOUND, "server removed") };
+    let url = match crate::subsonic::stream_url(&cfg, &song) {
+        Ok(u) => u,
+        Err(e) => return plain(StatusCode::UNAUTHORIZED, &e.to_string()),
+    };
+    let mut req = crate::subsonic::client_direct().get(url);
+    if let Some(r) = headers.get(header::RANGE) {
+        req = req.header(header::RANGE, r.clone());
+    }
+    let up = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return plain(StatusCode::BAD_GATEWAY, &format!("server unreachable: {}", e.without_url())),
+    };
+    let status = up.status();
+    let ctype = up.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("audio/mpeg").to_string();
+    if ctype.contains("json") || ctype.contains("xml") {
+        return plain(StatusCode::BAD_GATEWAY, "server refused the stream");
+    }
+    let mut b = Response::builder()
+        .status(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::OK))
+        .header(header::CONTENT_TYPE, ctype)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+    for h in [header::CONTENT_LENGTH, header::CONTENT_RANGE] {
+        if let Some(v) = up.headers().get(&h) {
+            b = b.header(h, v.clone());
+        }
+    }
+    b.body(Body::from_stream(up.bytes_stream())).unwrap_or_else(|_| plain(StatusCode::INTERNAL_SERVER_ERROR, "stream"))
+}
+
+async fn srv_art(State(st): State<Arc<AppState>>, Path((sid, cover)): Path<(String, String)>, Query(q): Query<TokenQuery>) -> Response {
+    if q.t.as_deref() != Some(st.token.as_str()) {
+        return plain(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let Some(cfg) = crate::subsonic::find(&st, &sid) else { return plain(StatusCode::NOT_FOUND, "server removed") };
+    match crate::subsonic::cover_file(&cfg, &cover).await {
+        Ok(p) => match tokio::fs::read(&p).await {
+            Ok(b) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, sniff_mime(&b)), (header::CACHE_CONTROL, "public, max-age=604800"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+                b,
+            )
+                .into_response(),
+            Err(_) => plain(StatusCode::NOT_FOUND, "missing"),
+        },
+        Err(_) => plain(StatusCode::NOT_FOUND, "no art"),
+    }
+}
+
 fn tokio_util_stream<R: tokio::io::AsyncRead + Unpin + Send + 'static>(r: R) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
     futures_util::stream::unfold(r, |mut r| async move {
         let mut buf = vec![0u8; 128 * 1024];
@@ -255,9 +317,9 @@ fn tokio_util_stream<R: tokio::io::AsyncRead + Unpin + Send + 'static>(r: R) -> 
 fn allowed_image_host(url: &url::Url) -> bool {
     let Some(h) = url.host_str() else { return false };
     url.scheme() == "https"
-        && ["ytimg.com", "ggpht.com", "googleusercontent.com", "gstatic.com"]
-            .iter()
-            .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+        && (["ytimg.com", "ggpht.com", "googleusercontent.com", "gstatic.com"].iter().any(|d| h == *d || h.ends_with(&format!(".{d}")))
+            // Generated cover art of "Mixed for you" tiles.
+            || (h == "music.youtube.com" && url.path() == "/image/mixart"))
 }
 
 pub fn sniff_mime(b: &[u8]) -> &'static str {
@@ -323,6 +385,41 @@ async fn img(State(st): State<Arc<AppState>>, Query(q): Query<TokenQuery>) -> Re
     }
 }
 
+/// Live internet-radio stream relay (CORS headers for the Web Audio graph).
+async fn radio_stream(State(st): State<Arc<AppState>>, Path(uuid): Path<String>, Query(q): Query<TokenQuery>) -> Response {
+    if q.t.as_deref() != Some(st.token.as_str()) {
+        return plain(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if uuid.len() > 64 || !uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return plain(StatusCode::BAD_REQUEST, "bad id");
+    }
+    crate::radio::serve_stream(st, uuid).await
+}
+
+/// Radio station logos (any http/https host, size-capped, disk cached).
+async fn radio_art(State(st): State<Arc<AppState>>, Query(q): Query<TokenQuery>) -> Response {
+    if q.t.as_deref() != Some(st.token.as_str()) {
+        return plain(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let Some(u) = q.u else { return plain(StatusCode::BAD_REQUEST, "missing u") };
+    match crate::radio::fetch_art(&st, &u).await {
+        Ok((mime, b)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "public, max-age=2592000".to_string()),
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string()),
+            ],
+            b,
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::debug!("radio art failed: {e}");
+            plain(StatusCode::BAD_GATEWAY, "logo unavailable")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +441,7 @@ mod tests {
         assert!(allowed_image_host(&url::Url::parse("https://lh3.googleusercontent.com/x").unwrap()));
         assert!(!allowed_image_host(&url::Url::parse("https://evil.com/x").unwrap()));
         assert!(!allowed_image_host(&url::Url::parse("http://i.ytimg.com/a.jpg").unwrap()));
+        assert!(allowed_image_host(&url::Url::parse("https://music.youtube.com/image/mixart?r=abc").unwrap()));
+        assert!(!allowed_image_host(&url::Url::parse("https://music.youtube.com/watch?v=x").unwrap()));
     }
 }

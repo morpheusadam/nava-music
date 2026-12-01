@@ -18,13 +18,41 @@
   import CollectionView from './views/Collection.svelte';
   import Artist from './views/Artist.svelte';
   import PlaylistPicker from './components/PlaylistPicker.svelte';
+  import TrackMenu from './components/TrackMenu.svelte';
+  import Tracks from './views/Tracks.svelte';
+  import ServerView from './views/Server.svelte';
+  import Radio from './views/Radio.svelte';
+  import Charts from './views/Charts.svelte';
+  import Mix from './views/Mix.svelte';
+  import ImportView from './views/Import.svelte';
+  import { sponsors } from './lib/sponsors.svelte';
+  import VizStrip from './components/VizStrip.svelte';
+  import Pet from './components/Pet.svelte';
+  import VizPicker from './components/VizPicker.svelte';
+  import VizFull from './components/VizFull.svelte';
+  import { tap } from './lib/viz';
+  import FxPanel from './components/FxPanel.svelte';
+  import { bindFx, syncSound, graphNeeded, stepBoost, getSound } from './lib/audiofx';
+  import type { SoundSettings } from './lib/api';
 
   let audioEl: HTMLAudioElement;
   let ready = $state(false);
   let bootError = $state('');
+  const vizOn = $derived(!!app.settings?.visualizer?.enabled && !!player.current);
 
   onMount(() => {
     player.attach(audioEl);
+    void sponsors.init();
+    // Extra Sound / FX engine (src/lib/audiofx.ts): it reads and writes settings.sound through this host.
+    bindFx({
+      get: () => app.settings?.sound,
+      set: (s: SoundSettings) => { if (app.settings) app.settings.sound = s; },
+      save: (s: SoundSettings) => app.saveSettings({ sound: $state.snapshot(s) as SoundSettings }),
+      videoId: () => player.current?.videoId ?? undefined,
+      audio: () => audioEl,
+    });
+    // Visualizer: route audio through the analyser on first play (needs a user gesture; loopback sends ACAO *).
+    audioEl.addEventListener('play', () => { if (vizNeeded() || app.vizFull || graphNeeded(getSound()) || petMoodNeeded()) tap(audioEl); });
     const unsubs: Array<() => void> = [];
     (async () => {
       try {
@@ -34,6 +62,10 @@
         app.settings = b.settings;
         app.auth = b.auth;
         api.likedIds().then((ids) => { player.liked = Object.fromEntries(ids.map((i) => [i, true])); }).catch(() => {});
+        api.favoriteIds().then((ids) => { player.fav = Object.fromEntries(ids.map((i) => [i, true])); }).catch(() => {});
+        api.keepIds().then((ids) => { player.keep = Object.fromEntries(ids.map((i) => [i, true])); }).catch(() => {});
+        api.cleanupRemoved().then((r) => (app.removedCount = r.length)).catch(() => {});
+        api.unavailableIds().then((ids) => { player.unavailable = Object.fromEntries(ids.map((i) => [i, 'Not available in your region'])); }).catch(() => {});
         player.volume = b.settings.volume ?? 0.8;
         audioEl.volume = player.volume;
         applyAccent(b.settings.accent);
@@ -54,14 +86,23 @@
         if (app.settings) app.settings.activeProxy = app.settings.proxies.find((p) => p.name === e.payload.name)?.id ?? app.settings.activeProxy;
       }));
       unsubs.push(await listen<string>('playback-error', (e) => app.toast(e.payload, 'error')));
+      unsubs.push(await listen<{ videoId: string; message: string; unavailable: boolean }>('playback-failed', (e) => player.failed(e.payload.videoId, e.payload.message, e.payload.unavailable)));
       unsubs.push(await listen<string>('toast', (e) => app.toast(e.payload, 'success')));
       unsubs.push(await listen<string>('auth-error', (e) => app.toast(e.payload, 'error')));
       unsubs.push(await listen<AuthStatus>('auth-changed', (e) => {
+        const was = app.auth.signedIn;
         app.auth = e.payload;
         if (e.payload.signedIn) app.toast('Signed in to YouTube Music', 'success');
+        // Feeds are per account: drop the cached (e.g. logged-out) pages and refetch Home now.
+        if (was !== e.payload.signedIn) { app.pageData.clear(); app.refreshTick++; }
       }));
       unsubs.push(await listen<string>('track-cached', (e) => { player.markCached(e.payload); app.cachedTick++; }));
       unsubs.push(await listen<DownloadItem>('download-progress', (e) => downloads.upsert(e.payload)));
+      unsubs.push(await listen<number>('cleanup-done', (e) => {
+        const n = e.payload;
+        api.cleanupRemoved().then((r) => (app.removedCount = r.length)).catch(() => {});
+        if (n > 0) { app.playlistsTick++; app.notice = { text: `Cleanup removed ${n} song${n === 1 ? '' : 's'}`, action: 'Review', go: { name: 'removed' } }; }
+      }));
     })();
     return () => unsubs.forEach((u) => u());
   });
@@ -71,15 +112,51 @@
     return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
   }
 
+  // Extra Sound / FX need the AudioContext even when the visualizer is off.
+  const fxNeeded = $derived(!!app.settings?.sound && graphNeeded(app.settings.sound));
+  $effect(() => { syncSound(app.settings?.sound); });
+  $effect(() => { if ((vizNeeded() || app.vizFull || fxNeeded || petMoodNeeded()) && player.playing) tap(audioEl); });
+  // The mood pet listens to the audio too (unless Low resource mode).
+  // The Web Audio graph is only created when something reads it (Low resource mode keeps the strip static).
+  function vizNeeded() { return !!app.settings?.visualizer?.enabled && !app.settings?.performance?.lowResource; }
+  function petMoodNeeded() { const p = app.settings?.pet; return !!p?.enabled && p.moodReactive !== false && !app.settings?.performance?.lowResource; }
+
+  // Back/forward: restore the remembered scroll once the page has rendered; new pages start at the top.
+  let mainEl = $state<HTMLElement>();
+  $effect(() => {
+    const k = JSON.stringify(app.view);
+    const want = app.navDir === 'back' ? (app.scrolls[k] ?? 0) : 0;
+    const m = mainEl;
+    if (!m) return;
+    let n = 0, raf = 0;
+    const tryIt = () => { m.scrollTop = want; if (Math.abs(m.scrollTop - want) > 2 && n++ < 60) raf = requestAnimationFrame(tryIt); };
+    raf = requestAnimationFrame(tryIt);
+    return () => cancelAnimationFrame(raf);
+  });
+
+  function onMouseUp(e: MouseEvent) {
+    if (e.button === 3) { e.preventDefault(); app.back(); }
+    else if (e.button === 4) { e.preventDefault(); app.forward(); }
+  }
+
   function onKey(e: KeyboardEvent) {
+    if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); app.back(); return; }
+    if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); app.forward(); return; }
+    if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) { e.preventDefault(); app.refreshTick++; return; }
+    if (e.key === 'Escape' && app.fxOpen) { app.fxOpen = false; return; }
+    if (e.key === 'Escape' && app.vizPicker) { app.vizPicker = false; return; }
+    if (e.key === 'Escape' && app.vizOnly) { app.vizOnly = false; return; }
+    if (e.key === 'F11' || (!typing(e) && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'f')) { e.preventDefault(); app.vizFull = !app.vizFull; return; }
+    if (e.key === 'Escape' && app.vizFull) { app.vizFull = false; return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
-      app.go({ name: 'search' });
       app.searchFocusTick++;
       return;
     }
     if (e.key === 'Escape') {
-      if (app.nowPlayingOpen) app.nowPlayingOpen = false;
+      if (app.menu) app.menu = null;
+      else if (app.nowPlayingFull) app.nowPlayingFull = false;
+      else if (app.nowPlayingOpen) app.nowPlayingOpen = false;
       else if (app.queueOpen) app.queueOpen = false;
       return;
     }
@@ -89,45 +166,73 @@
     else if (e.key === 'ArrowLeft' && e.shiftKey) { e.preventDefault(); player.prev(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); player.seek(player.position + 5); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); player.seek(player.position - 5); }
+    else if ((e.ctrlKey || e.metaKey) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); stepBoost(e.key === 'ArrowUp' ? 1 : -1, player.volume, (v) => player.setVolume(v)); }
+    else if (e.key.toLowerCase() === 'e' && !e.ctrlKey && !e.altKey && !e.metaKey) app.fxOpen = !app.fxOpen;
     else if (e.key === 'ArrowUp') { e.preventDefault(); player.setVolume(player.volume + 0.05); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); player.setVolume(player.volume - 0.05); }
-    else if (e.key.toLowerCase() === 'l' && !e.ctrlKey) player.toggleLike();
+    else if (e.key.toLowerCase() === 'l' && !e.ctrlKey && e.shiftKey) player.toggleLike();
+    else if (e.key.toLowerCase() === 'l' && !e.ctrlKey) app.toggleLyrics();
     else if (e.key.toLowerCase() === 'q' && !e.ctrlKey) app.queueOpen = !app.queueOpen;
+    else if (e.key.toLowerCase() === 'v' && !e.ctrlKey && vizOn) { if (e.shiftKey) app.cycleVizStyle(); else app.cycleVizSize(); }
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onmouseup={onMouseUp} />
 
 <!-- svelte-ignore a11y_media_has_caption -->
-<audio bind:this={audioEl} preload="auto"></audio>
+<audio bind:this={audioEl} preload="auto" crossorigin="anonymous"></audio>
 
-<div class="shell" class:queue={app.queueOpen}>
-  <Titlebar />
-  <Sidebar />
-  <main class="main" id="main-scroll">
+<div class="shell" class:queue={app.queueOpen && !app.vizOnly} class:vizonly={app.vizOnly && vizOn}>
+  {#if !(app.vizOnly && vizOn)}<Titlebar /><Sidebar />{/if}
+  <div class="mainwrap">
+  <main class="main" id="main-scroll" bind:this={mainEl} inert={app.nowPlayingOpen}>
     {#if bootError}
       <div class="empty"><h3>Nava could not start</h3><p>{bootError}</p></div>
     {:else if ready}
       {#key JSON.stringify(app.view)}
+       <div class="page-anim" class:back={app.navDir === 'back'}>
         {#if app.view.name === 'home'}<Home />
         {:else if app.view.name === 'search'}<Search q={app.view.q} />
+        {:else if app.view.name === 'explore'}<Home feed="explore" />
+        {:else if app.view.name === 'charts'}<Charts />
+        {:else if app.view.name === 'mix'}<Mix />
+        {:else if app.view.name === 'radio'}<Radio />
         {:else if app.view.name === 'library'}<Library />
+        {:else if app.view.name === 'favorites' || app.view.name === 'liked' || app.view.name === 'history' || app.view.name === 'local' || app.view.name === 'downloaded' || app.view.name === 'removed'}<Tracks kind={app.view.name} />
         {:else if app.view.name === 'downloads'}<Downloads />
-        {:else if app.view.name === 'settings'}<SettingsView />
+        {:else if app.view.name === 'import'}<ImportView />
+        {:else if app.view.name === 'settings'}<SettingsView section={app.view.section} />
         {:else if app.view.name === 'album'}<CollectionView id={app.view.id} kind="album" />
         {:else if app.view.name === 'playlist'}<CollectionView id={app.view.id} kind="playlist" />
         {:else if app.view.name === 'artist'}<Artist id={app.view.id} />
         {:else if app.view.name === 'localplaylist'}<CollectionView id={app.view.id} kind="local" />
+        {:else if app.view.name === 'server'}<ServerView id={app.view.id} tab={app.view.tab} />
         {/if}
+       </div>
       {/key}
+      {#if vizOn}<div class="vizpad" aria-hidden="true" style:height="{Math.max(0, Math.min(app.vizPx, 400) - 12)}px"></div>{/if}
     {/if}
   </main>
-  {#if app.queueOpen}<QueuePanel />{/if}
+  {#if vizOn}<VizStrip />{/if}
+  {#if app.settings?.pet?.enabled && !app.nowPlayingOpen}<Pet />{/if}
+  {#if app.nowPlayingOpen}<NowPlaying />{/if}
+  </div>
+  {#if app.queueOpen && !(app.vizOnly && vizOn)}<QueuePanel />{/if}
   <PlayerBar />
 </div>
 
-{#if app.nowPlayingOpen}<NowPlaying />{/if}
 {#if app.pickFor}<PlaylistPicker />{/if}
+{#if app.menu}<TrackMenu />{/if}
+{#if app.vizFull && app.settings}<VizFull />{/if}
+{#if app.vizPicker && app.settings}<VizPicker />{/if}
+{#if app.fxOpen && app.settings?.sound}<FxPanel />{/if}
+{#if app.notice}
+  <div class="notice" role="status">
+    <span>{app.notice.text}</span>
+    <button class="btn primary sm" onclick={() => { if (app.notice?.go) app.go(app.notice.go); app.notice = null; }}>{app.notice.action}</button>
+    <button class="icon-btn sm" aria-label="Dismiss" onclick={() => (app.notice = null)}>×</button>
+  </div>
+{/if}
 <Toasts />
 
 <style>
@@ -137,11 +242,25 @@
     grid-template-columns: var(--sidebar) 1fr;
     grid-template-rows: var(--titlebar) 1fr var(--playerbar);
     grid-template-areas: 'title title' 'side main' 'player player';
-    background: radial-gradient(1200px 600px at 70% -10%, rgba(255, 61, 110, 0.07), transparent 60%), var(--bg);
+    background: var(--bg);
   }
   .shell.queue {
     grid-template-columns: var(--sidebar) 1fr 340px;
     grid-template-areas: 'title title title' 'side main queue' 'player player player';
   }
-  .main { grid-area: main; overflow-y: auto; overflow-x: hidden; position: relative; }
+  .mainwrap { grid-area: main; position: relative; min-height: 0; min-width: 0; display: grid; }
+  .main { overflow-y: auto; overflow-x: hidden; position: relative; min-height: 0; }
+  .vizpad { height: 96px; flex: none; }
+  .shell.vizonly { grid-template-columns: 1fr; grid-template-rows: 1fr var(--playerbar); grid-template-areas: 'main' 'player'; }
+  .page-anim { animation: page-in 0.2s var(--ease) both; }
+  .page-anim.back { animation-name: page-back; }
+  @keyframes page-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+  @keyframes page-back { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { .page-anim { animation: none; } }
+  .notice {
+    position: fixed; z-index: 80; bottom: calc(var(--playerbar) + 16px); left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 18px; border-radius: 14px;
+    background: var(--surface); border: 1px solid var(--border-strong); box-shadow: 0 16px 40px rgba(0,0,0,.5); font-size: 13.5px;
+    animation: fade-in 0.2s var(--ease);
+  }
 </style>

@@ -90,6 +90,49 @@ pub async fn home(st: S<'_>) -> R<Vec<Section>> {
     Ok(r)
 }
 
+/// Home feed with mood chips and the signed-in account name; params = a chip's filter.
+#[tauri::command]
+pub async fn home_feed(st: S<'_>, params: Option<String>) -> R<crate::innertube::HomeFeed> {
+    let mut r = st.yt.home_feed(params.as_deref()).await.map_err(e)?;
+    mark_sections(&st, &mut r.sections);
+    Ok(r)
+}
+
+/// Next page of the Home feed (infinite scroll).
+#[tauri::command]
+pub async fn home_more(st: S<'_>, token: String) -> R<crate::innertube::HomePage> {
+    let mut r = st.yt.home_more(&token).await.map_err(e)?;
+    mark_sections(&st, &mut r.sections);
+    Ok(r)
+}
+
+#[tauri::command]
+pub fn unavailable_ids(st: S<'_>) -> Vec<String> {
+    st.cache.unavailable_ids()
+}
+
+#[tauri::command]
+pub fn clear_unavailable(st: S<'_>, id: String) {
+    st.cache.clear_unavailable(&id);
+}
+
+#[tauri::command]
+pub async fn browse_feed(st: S<'_>, id: String) -> R<Vec<Section>> {
+    if !matches!(id.as_str(), "FEmusic_charts" | "FEmusic_moods_and_genres" | "FEmusic_new_releases") {
+        return Err("unknown feed".into());
+    }
+    let mut r = st.yt.feed(&id).await.map_err(e)?;
+    mark_sections(&st, &mut r);
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn explore(st: S<'_>) -> R<Vec<Section>> {
+    let mut r = st.yt.explore().await.map_err(e)?;
+    mark_sections(&st, &mut r);
+    Ok(r)
+}
+
 #[tauri::command]
 pub async fn album(st: S<'_>, id: String) -> R<Collection> {
     let mut c = st.yt.album(&id).await.map_err(e)?;
@@ -157,24 +200,74 @@ pub async fn lyrics(st: S<'_>, video_id: Option<String>, title: String, artist: 
 }
 
 /// Persian (or other target) translation of lyric lines, cached per track.
+/// Chain: Gemini (own keys in Credential Manager, optionally Dualyrics' keys) -> Google Translate -> error.
 #[tauri::command]
-pub async fn lyrics_translate(st: S<'_>, video_id: Option<String>, lines: Vec<String>, target: Option<String>) -> R<Vec<String>> {
+pub async fn lyrics_translate(st: S<'_>, video_id: Option<String>, lines: Vec<String>, target: Option<String>, title: Option<String>, artist: Option<String>, force: Option<bool>) -> R<crate::translate::Translated> {
     let target = target.unwrap_or_else(|| "fa".into());
-    let key = video_id.as_deref().map(|v| format!("tr:{target}:{v}"));
-    if let Some(k) = &key {
-        if let Some(t) = st.cache.kv_get(k).and_then(|j| serde_json::from_str::<Vec<String>>(&j).ok()) {
-            if t.len() == lines.len() || t.is_empty() {
+    let key = video_id.as_deref().map(|v| format!("tr2:{target}:{v}"));
+    if let (Some(k), false) = (&key, force.unwrap_or(false)) {
+        if let Some(t) = st.cache.kv_get(k).and_then(|j| serde_json::from_str::<crate::translate::Translated>(&j).ok()) {
+            if t.lines.len() == lines.len() || t.lines.is_empty() {
                 return Ok(t);
             }
         }
     }
-    let t = crate::lyrics::translate(&st.net, &lines, &target).await.map_err(e)?;
+    let use_dl = st.settings.read().lyrics_use_dualyrics;
+    let t = crate::translate::translate(&st.net, &lines, &target, title.as_deref().unwrap_or(""), artist.as_deref().unwrap_or(""), use_dl).await.map_err(e)?;
     if let Some(k) = &key {
         if let Ok(j) = serde_json::to_string(&t) {
             st.cache.kv_set(k, &j);
         }
     }
     Ok(t)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiStatus {
+    pub own_keys: Vec<String>,
+    pub dualyrics_keys: usize,
+    pub use_dualyrics: bool,
+}
+
+/// Masked view of the configured Gemini keys (the keys themselves never leave the backend).
+#[tauri::command]
+pub fn gemini_status(st: S<'_>) -> GeminiStatus {
+    GeminiStatus {
+        own_keys: crate::translate::own_keys().iter().map(|k| crate::translate::mask(k)).collect(),
+        dualyrics_keys: crate::translate::dualyrics_keys().len(),
+        use_dualyrics: st.settings.read().lyrics_use_dualyrics,
+    }
+}
+
+/// Stores Gemini API keys (one per line) in Windows Credential Manager. Empty text removes them.
+#[tauri::command]
+pub fn gemini_keys_set(st: S<'_>, keys: String) -> R<GeminiStatus> {
+    crate::translate::set_own_keys(&keys).map_err(e)?;
+    Ok(gemini_status(st))
+}
+
+#[tauri::command]
+pub fn gemini_keys_clear(st: S<'_>) -> GeminiStatus {
+    crate::translate::clear_own_keys();
+    gemini_status(st)
+}
+
+#[derive(serde::Serialize)]
+pub struct KeyTest {
+    pub key: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+#[tauri::command]
+pub async fn gemini_test(st: S<'_>) -> R<Vec<KeyTest>> {
+    let use_dl = st.settings.read().lyrics_use_dualyrics;
+    let keys = crate::translate::keys(use_dl);
+    if keys.is_empty() {
+        return Err("No Gemini key yet: paste your free key from aistudio.google.com/apikey".into());
+    }
+    Ok(crate::translate::test_keys(&st.net, &keys).await.into_iter().map(|(key, ok, message)| KeyTest { key, ok, message }).collect())
 }
 
 /// Records metadata and returns the loopback stream URL for a track.
@@ -187,8 +280,32 @@ pub fn prepare_track(st: S<'_>, item: Item) -> R<String> {
         }
         return Ok(format!("{}/local/{}?t={}", st.loopback_base(), hex, st.token));
     }
+    if let Some(uuid) = id.strip_prefix(crate::radio::PREFIX) {
+        crate::radio::on_play(st.inner().clone(), uuid.to_string());
+        return Ok(format!("{}/radio/{}?t={}", st.loopback_base(), uuid, st.token));
+    }
+    if id.starts_with(crate::subsonic::PREFIX) {
+        let (sid, song) = crate::subsonic::split(&id).ok_or("bad server track id")?;
+        if crate::subsonic::find(&st, sid).is_none() {
+            return Err("This server was removed in Settings > Servers.".into());
+        }
+        return Ok(format!("{}/srv/{}/{}?t={}", st.loopback_base(), sid, urlencoding::encode(song), st.token));
+    }
     st.cache.upsert_meta(&item);
     Ok(format!("{}/audio/{}?t={}", st.loopback_base(), id, st.token))
+}
+
+/// Resolves a track's stream URL in the background (hover / card play / queue look-ahead).
+#[tauri::command]
+pub fn preresolve(st: S<'_>, item: Item) -> R<()> {
+    let Some(id) = item.video_id.clone() else { return Ok(()) };
+    if crate::library::is_local(&id) || st.settings.read().performance.low_resource {
+        return Ok(()); // Low resource mode: no speculative resolves
+    }
+    st.cache.upsert_meta(&item);
+    let cache = st.cache.clone();
+    tauri::async_runtime::spawn(async move { cache.preresolve(&id).await });
+    Ok(())
 }
 
 /// Starts background caching of upcoming tracks (prefetch).
@@ -470,6 +587,15 @@ pub fn open_path(st: S<'_>, path: Option<String>) -> R<()> {
     open::that_detached(p).map_err(e)
 }
 
+/// Opens an https link in the default browser (help links in Settings).
+#[tauri::command]
+pub fn open_url(url: String) -> R<()> {
+    if !url.starts_with("https://") {
+        return Err("only https links".into());
+    }
+    open::that_detached(url).map_err(e)
+}
+
 #[tauri::command]
 pub async fn media_update(app: AppHandle, st: S<'_>, title: String, artist: String, album: String, thumbnail: Option<String>, duration: Option<f64>) -> R<()> {
     let cover_path = match thumbnail {
@@ -486,9 +612,18 @@ pub async fn media_update(app: AppHandle, st: S<'_>, title: String, artist: Stri
             .ok()
             .flatten()
         }
+        Some(u) if u.starts_with(crate::subsonic::ART_PREFIX) => match crate::subsonic::split(&u).and_then(|(sid, c)| crate::subsonic::find(&st, sid).map(|cfg| (cfg, c.to_string()))) {
+            Some((cfg, c)) => crate::subsonic::cover_file(&cfg, &c).await.ok().map(|p| p.to_string_lossy().into_owned()),
+            None => None,
+        },
         Some(u) => crate::server::fetch_image(&st, &u).await.ok().map(|p| p.to_string_lossy().into_owned()),
         None => None,
     };
+    // No cover (or it failed to load): show the Nava logo in the Windows media overlay.
+    let cover_path = cover_path.or_else(|| {
+        let p = crate::paths::image_cache_dir().join("nava-logo.png");
+        (p.is_file() || std::fs::write(&p, include_bytes!("../icons/128x128@2x.png")).is_ok()).then(|| p.to_string_lossy().into_owned())
+    });
     media::set_metadata(&app, NowPlaying { title, artist, album, cover_path, duration });
     Ok(())
 }
@@ -536,6 +671,7 @@ pub fn playlists_list(st: S<'_>) -> Vec<crate::library::PlaylistInfo> {
                 let items = st.library.smart_items(&rule, &cached, &liked);
                 p.count = items.len();
                 p.thumbnail = items.iter().find_map(|i| i.thumbnail.clone());
+                p.covers = crate::library::covers_of(&items);
             }
         }
     }
@@ -727,4 +863,246 @@ pub async fn cleanup_restore(st: S<'_>, id: i64) -> R<()> {
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- personal music servers (Subsonic / Navidrome)
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    #[serde(flatten)]
+    pub cfg: crate::subsonic::ServerCfg,
+    pub has_password: bool,
+}
+
+fn server_cfg(st: &AppState, id: &str) -> R<crate::subsonic::ServerCfg> {
+    crate::subsonic::find(st, id).ok_or_else(|| "Server not found (Settings > Servers)".to_string())
+}
+
+#[tauri::command]
+pub fn server_list(st: S<'_>) -> Vec<ServerInfo> {
+    st.settings.read().servers.iter().map(|c| ServerInfo { has_password: crate::subsonic::has_password(&c.id), cfg: c.clone() }).collect()
+}
+
+/// Tests a connection. `password` empty = use the saved one.
+#[tauri::command]
+pub async fn server_test(st: S<'_>, cfg: crate::subsonic::ServerCfg, password: String) -> R<String> {
+    let pw = if password.is_empty() { crate::auth::kr_get(&format!("subsonic:{}", cfg.id)).unwrap_or_default() } else { password };
+    if pw.is_empty() {
+        return Err("Enter the password".into());
+    }
+    let _ = &st;
+    crate::subsonic::ping_with(&cfg, &pw).await.map_err(e)
+}
+
+/// Adds or updates a server; a non-empty password is (re)saved in Credential Manager.
+#[tauri::command]
+pub async fn server_save(st: S<'_>, mut cfg: crate::subsonic::ServerCfg, password: String) -> R<Vec<ServerInfo>> {
+    if cfg.url.trim().is_empty() || cfg.username.trim().is_empty() {
+        return Err("URL and user name are required".into());
+    }
+    cfg.url = crate::subsonic::base(&cfg.url);
+    cfg.username = cfg.username.trim().to_string();
+    if !crate::subsonic::safe_id(&cfg.id) {
+        cfg.id = format!("s{}", crate::auth::now() % 1_000_000_000);
+    }
+    if cfg.name.trim().is_empty() {
+        cfg.name = url::Url::parse(&cfg.url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "Server".into());
+    }
+    if !password.is_empty() {
+        crate::subsonic::ping_with(&cfg, &password).await.map_err(e)?;
+        crate::subsonic::set_password(&cfg.id, &password).map_err(e)?;
+    } else if !crate::subsonic::has_password(&cfg.id) {
+        return Err("Enter the password".into());
+    }
+    {
+        let mut s = st.settings.write();
+        match s.servers.iter_mut().find(|c| c.id == cfg.id) {
+            Some(c) => *c = cfg,
+            None => s.servers.push(cfg),
+        }
+        s.save();
+    }
+    Ok(server_list(st))
+}
+
+#[tauri::command]
+pub fn server_remove(st: S<'_>, id: String) -> R<Vec<ServerInfo>> {
+    {
+        let mut s = st.settings.write();
+        s.servers.retain(|c| c.id != id);
+        s.save();
+    }
+    crate::subsonic::delete_password(&id);
+    Ok(server_list(st))
+}
+
+#[tauri::command]
+pub async fn server_artists(st: S<'_>, id: String) -> R<Vec<Item>> {
+    crate::subsonic::artists(&server_cfg(&st, &id)?).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn server_albums(st: S<'_>, id: String, kind: String, offset: u32) -> R<Vec<Item>> {
+    crate::subsonic::albums(&server_cfg(&st, &id)?, &kind, offset).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn server_playlists(st: S<'_>, id: String) -> R<Vec<Item>> {
+    crate::subsonic::playlists(&server_cfg(&st, &id)?).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn server_search(st: S<'_>, id: String, query: String) -> R<crate::subsonic::SearchResult> {
+    crate::subsonic::search(&server_cfg(&st, &id)?, &query).await.map_err(e)
+}
+
+#[derive(Serialize)]
+pub struct ServerPage {
+    pub collection: Collection,
+    pub albums: Vec<Item>,
+}
+
+/// Opens a server browse id: "srv:<server>:album|artist|playlist:<id>".
+#[tauri::command]
+pub async fn server_open(st: S<'_>, browse_id: String) -> R<ServerPage> {
+    let (sid, rest) = crate::subsonic::split(&browse_id).ok_or("bad server id")?;
+    let cfg = server_cfg(&st, sid)?;
+    let (kind, id) = rest.split_once(':').ok_or("bad server id")?;
+    match kind {
+        "album" => Ok(ServerPage { collection: crate::subsonic::album(&cfg, id).await.map_err(e)?, albums: vec![] }),
+        "playlist" => Ok(ServerPage { collection: crate::subsonic::playlist(&cfg, id).await.map_err(e)?, albums: vec![] }),
+        "artist" => {
+            let (collection, albums) = crate::subsonic::artist(&cfg, id).await.map_err(e)?;
+            Ok(ServerPage { collection, albums })
+        }
+        _ => Err("unknown server page".into()),
+    }
+}
+
+/// Reports "now playing" (submission=false) or a finished play (submission=true) back to the server.
+#[tauri::command]
+pub async fn server_scrobble(st: S<'_>, video_id: String, submission: bool) -> R<()> {
+    let Some((sid, song)) = crate::subsonic::split(&video_id) else { return Ok(()) };
+    let cfg = server_cfg(&st, sid)?;
+    if !cfg.scrobble {
+        return Ok(());
+    }
+    crate::subsonic::scrobble(&cfg, song, submission).await.map_err(e)
+}
+
+// ---- Sponsor slots + playlist import ----
+
+#[tauri::command]
+pub fn sponsors_config() -> crate::sponsors::SponsorConfig {
+    crate::sponsors::cached()
+}
+
+/// kind = "json" (Nava Spicetify export) | "csv" (Exportify). `name` = file name (used for CSV titles).
+#[tauri::command]
+pub fn import_parse(kind: String, text: String, name: Option<String>) -> R<crate::import::SrcList> {
+    match kind.as_str() {
+        "json" => crate::import::list_from_json(&text),
+        _ => {
+            let n = name.unwrap_or_default();
+            let n = n.trim_end_matches(".csv").replace('_', " ").trim().to_string();
+            crate::import::tracks_from_csv(&text).map(|tracks| crate::import::SrcList { name: if n.is_empty() { "Imported playlist".into() } else { n }, tracks })
+        }
+    }
+}
+
+/// Public Spotify playlist link -> tracks via the public embed page (no login, no API key).
+#[tauri::command]
+pub async fn import_spotify_url(st: S<'_>, url: String) -> R<crate::import::SrcList> {
+    let id = crate::import::playlist_id(&url).ok_or("That is not a Spotify playlist link.")?;
+    let page = format!("https://open.spotify.com/embed/playlist/{id}");
+    let resp = st.net.client().get(&page).timeout(std::time::Duration::from_secs(20)).send().await
+        .map_err(|_| "Could not reach Spotify. Try the CSV file (Exportify) or the Spicetify extension instead.".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Spotify answered {} for this playlist (private?). Try the CSV file or the Spicetify extension instead.", resp.status().as_u16()));
+    }
+    let html = resp.text().await.map_err(e)?;
+    crate::import::list_from_embed(&html).map_err(|m| format!("{m} Try the CSV file (Exportify) or the Spicetify extension instead."))
+}
+
+#[tauri::command]
+pub async fn import_match(app: AppHandle, st: S<'_>, tracks: Vec<crate::import::SrcTrack>) -> R<Vec<crate::import::MatchResult>> {
+    Ok(crate::import::run_match(app, st.inner().clone(), tracks).await)
+}
+
+#[tauri::command]
+pub fn import_cancel() {
+    crate::import::cancel();
+}
+
+// ------------------------------------------------------------ MIX
+
+/// One MIX batch. phase "fast": local sources only (Downloads, Favourites, Last listened, local likes), so the
+/// first track starts at once. phase "more": YouTube likes (signed in) + random songs from each Subsonic server
+/// (an unreachable server is skipped). `seen` = video ids already queued, so batches never repeat a track.
+#[tauri::command]
+pub async fn mix_build(st: S<'_>, phase: String, seen: Vec<String>) -> R<Vec<Item>> {
+    let src = st.settings.read().mix.clone();
+    let fast = phase != "more";
+    let downloads = if src.downloads && fast {
+        let dir = st.settings.read().download_dir.clone();
+        st.library.tracks_under(&dir)
+    } else {
+        vec![]
+    };
+    let mut lists: Vec<Vec<Item>> = vec![];
+    if fast {
+        lists.push(downloads.clone());
+        lists.push(if src.favorites { st.library.favorites() } else { vec![] });
+        lists.push(if src.liked { st.cache.liked_items() } else { vec![] });
+        lists.push(if src.history { st.library.last_listened(400).into_iter().map(|h| h.item).collect() } else { vec![] });
+    } else {
+        if src.liked && st.auth.status().signed_in {
+            match tokio::time::timeout(std::time::Duration::from_secs(12), st.yt.liked_songs()).await {
+                Ok(Ok(c)) => lists.push(c.tracks),
+                Ok(Err(err)) => tracing::warn!("MIX: YouTube likes failed: {err}"),
+                Err(_) => tracing::warn!("MIX: YouTube likes timed out"),
+            }
+        }
+        if src.server {
+            let servers = st.settings.read().servers.clone();
+            let jobs = servers.into_iter().filter(|c| crate::subsonic::has_password(&c.id)).map(|c| async move {
+                match crate::subsonic::random_songs(&c, 120).await {
+                    Ok(v) => v,
+                    Err(err) => {
+                        tracing::warn!("MIX: skipping server {}: {err}", c.name);
+                        vec![]
+                    }
+                }
+            });
+            lists.extend(futures_util::future::join_all(jobs).await);
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let stats = st.library.all_stats();
+    let liked: std::collections::HashSet<String> = st.cache.liked_items().into_iter().filter_map(|i| i.video_id).collect();
+    let favs: std::collections::HashSet<String> = st.library.favorite_ids().into_iter().collect();
+    let bad: std::collections::HashSet<String> = st.cache.unavailable_ids().into_iter().collect();
+    let sources: Vec<Vec<crate::mix::Cand>> = lists
+        .into_iter()
+        .map(|l| {
+            l.into_iter()
+                .filter(|i| i.video_id.as_ref().is_some_and(|v| !bad.contains(v) && !v.starts_with("radio:")))
+                .map(|item| {
+                    let id = item.video_id.clone().unwrap_or_default();
+                    let sig = crate::prefs::Signals {
+                        stats: stats.get(&id).copied().unwrap_or_default(),
+                        liked: liked.contains(&id),
+                        favorite: favs.contains(&id),
+                        downloaded: id.starts_with(crate::library::PREFIX),
+                    };
+                    crate::mix::Cand { score: crate::prefs::score(now, &sig), item }
+                })
+                .collect()
+        })
+        .collect();
+    let mut seen: std::collections::HashSet<String> = seen.into_iter().collect();
+    let mut out = crate::mix::weave(&mut rand::thread_rng(), sources, &mut seen, 150);
+    mark_cached(&st, &mut out);
+    Ok(out)
 }

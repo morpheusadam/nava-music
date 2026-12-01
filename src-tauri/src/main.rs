@@ -4,20 +4,29 @@
 mod auth;
 mod browser_signin;
 mod history;
+mod import;
 mod library;
 mod cache;
+mod charts;
 mod commands;
 mod downloads;
 mod innertube;
 mod lyrics;
 mod media;
+mod mix;
 mod net;
 mod paths;
+mod prefs;
 mod player;
+mod radio;
 mod server;
 mod settings;
+mod sponsors;
 mod state;
+mod translate;
+mod subsonic;
 mod webwin;
+mod ytworker;
 
 use std::sync::Arc;
 
@@ -91,8 +100,14 @@ fn main() {
     }
     let settings = Arc::new(RwLock::new(s));
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app)))
+    let builder = tauri::Builder::default();
+    // Debug builds only: NAVA_MULTI=1 allows a second window next to the installed app (UI checks, screenshots).
+    let builder = if cfg!(debug_assertions) && std::env::var_os("NAVA_MULTI").is_some() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app)))
+    };
+    builder
         .setup(move |app| {
             let handle = app.handle().clone();
             let net = Arc::new(net::Net::new(settings.clone()));
@@ -101,6 +116,9 @@ fn main() {
             auth.set_app(handle.clone());
             let cache = Arc::new(cache::Cache::open(net.clone(), settings.clone())?);
             cache.set_app(handle.clone());
+    cache.set_yt(innertube::InnerTube::new(net.clone(), auth.clone()));
+            cache.purge_false_unavailable();
+            player::warm(net.clone(), settings.read().quality.clone());
             let downloads = Arc::new(downloads::Downloads::new());
 
             let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -157,6 +175,19 @@ fn main() {
                 }
             });
 
+            // Sponsor config: fetched at startup and every 12 h (silent on failure; nothing shows unless enabled).
+            let net5 = net.clone();
+            let h5 = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                loop {
+                    if sponsors::refresh(&net5).await.is_some() {
+                        let _ = h5.emit("sponsors-updated", ());
+                    }
+                    tokio::time::sleep(sponsors::REFRESH_EVERY).await;
+                }
+            });
+
             if let Err(e) = setup_tray(&handle) {
                 tracing::warn!("tray icon failed: {e}");
             }
@@ -164,12 +195,27 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Resized(_) if window.is_minimized().unwrap_or(false) => webview_memory_low(window, true),
+                    tauri::WindowEvent::Focused(true) => {
+                        webview_memory_low(window, false);
+                        // The yt-dlp worker exits after 30 idle minutes: warm it again before the user clicks play.
+                        if !ytworker::alive() {
+                            let st = window.state::<Arc<AppState>>();
+                            player::warm(st.net.clone(), st.settings.read().quality.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     let to_tray = window.state::<Arc<AppState>>().settings.read().close_to_tray;
                     if to_tray {
                         api.prevent_close();
                         let _ = window.hide();
+                        webview_memory_low(window, true);
                     } else {
                         window.app_handle().exit(0);
                     }
@@ -177,16 +223,48 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::mix_build,
+            charts::charts_page,
+            charts::chart_list,
+            radio::radio_artist,
+            radio::radio_moods,
+            radio::radio_mood,
+            radio::radio_search,
+            radio::radio_featured,
+            radio::radio_favorites,
+            radio::radio_favorite_set,
+            radio::radio_favorite_id,
+            radio::radio_now,
             commands::bootstrap,
             commands::search,
             commands::search_suggestions,
+            commands::explore,
             commands::home,
+            commands::home_feed,
+            commands::unavailable_ids,
+            commands::clear_unavailable,
             commands::album,
             commands::playlist,
             commands::artist,
             commands::up_next,
             commands::lyrics,
             commands::lyrics_translate,
+            commands::gemini_status,
+            commands::gemini_keys_set,
+            commands::gemini_keys_clear,
+            commands::gemini_test,
+            commands::open_url,
+            commands::browse_feed,
+            commands::server_list,
+            commands::server_test,
+            commands::server_save,
+            commands::server_remove,
+            commands::server_artists,
+            commands::server_albums,
+            commands::server_playlists,
+            commands::server_search,
+            commands::server_open,
+            commands::server_scrobble,
             commands::local_scan,
             commands::local_tracks,
             commands::local_count,
@@ -200,6 +278,7 @@ fn main() {
             commands::playlist_move,
             commands::prepare_track,
             commands::prefetch,
+            commands::preresolve,
             commands::cache_stats,
             commands::cached_tracks,
             commands::cached_ids,
@@ -243,7 +322,35 @@ fn main() {
             commands::media_update,
             commands::media_state,
             commands::log_frontend,
+            commands::sponsors_config,
+            commands::home_more,
+            commands::import_parse,
+            commands::import_spotify_url,
+            commands::import_match,
+            commands::import_cancel,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| tracing::error!("tauri runtime error: {e}"));
+}
+
+/// WebView2 memory target: Low while the window is minimized or in the tray (caches are trimmed, script and
+/// audio keep running), Normal again when it gets focus.
+fn webview_memory_low(window: &tauri::Window, low: bool) {
+    #[cfg(windows)]
+    if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+        let _ = w.with_webview(move |wv| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows_core::Interface;
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(c) = core.cast::<ICoreWebView2_19>() {
+                    let lvl = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+                    let _ = c.SetMemoryUsageTargetLevel(lvl);
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (window, low);
 }

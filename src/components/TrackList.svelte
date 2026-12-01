@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { Play, Pause, Download, ListPlus, HardDriveDownload, Radio, Heart, FileAudio, ListMusic, X, GripVertical } from '@lucide/svelte';
+  import { Play, Pause, Download, ListPlus, HardDriveDownload, Radio, Heart, FileAudio, ListMusic, X, GripVertical, Ellipsis } from '@lucide/svelte';
   import { api, fmtTime, errText, type Item } from '../lib/api';
-  import { app, player } from '../lib/state.svelte';
+  import { app, player, hoverResolve, listResolve } from '../lib/state.svelte';
   import Art from './Art.svelte';
 
-  let { tracks, showArt = true, showAlbum = true, numbered = false, contextQueue = true, ytPlaylist = false, onremove, onmove }:
+  let { tracks, showArt = true, showAlbum = true, numbered = false, contextQueue = true, ytPlaylist = false, onremove, onmove, removeLabel = 'Remove from this playlist', meta }:
     { tracks: Item[]; showArt?: boolean; showAlbum?: boolean; numbered?: boolean; contextQueue?: boolean; ytPlaylist?: boolean;
-      onremove?: (i: number) => void; onmove?: (from: number, to: number) => void } = $props();
+      onremove?: (i: number) => void; onmove?: (from: number, to: number) => void; removeLabel?: string; meta?: (t: Item, i: number) => string } = $props();
+  function menu(e: MouseEvent, t: Item, i: number) { app.openMenu(e, t, onremove ? { onRemove: () => onremove(i), removeLabel } : {}); }
   let dragFrom = $state(-1);
   let dragOver = $state(-1);
   function drop(i: number) { if (onmove && dragFrom >= 0 && dragFrom !== i) onmove(dragFrom, i); dragFrom = -1; dragOver = -1; }
@@ -38,16 +39,18 @@
     const a = t.artists[idx];
     if (a?.id) app.go({ name: 'artist', id: a.id });
   }
+  $effect(() => { if (tracks?.length) listResolve(tracks); });
 </script>
 
 <div class="list" role="list">
   {#each tracks as t, i (i)}
     {@const cur = isCurrent(t)}
     {@const local = t.kind === 'local'}
-    <div class="row" class:cur class:over={dragOver === i} role="listitem" ondblclick={() => play(i)} style:animation-delay={`${Math.min(i, 15) * 30}ms`}
-      draggable={!!onmove} ondragstart={(e) => { dragFrom = i; e.dataTransfer?.setData('text/plain', String(i)); }}
+    <div class="row" class:cur class:off={!!t.videoId && !!player.unavailable[t.videoId]} title={t.videoId && player.unavailable[t.videoId] ? 'Not available in your region - skipped when playing' : undefined} class:over={dragOver === i} role="listitem" ondblclick={() => play(i)} onpointerenter={() => hoverResolve(t)} onpointerleave={() => hoverResolve(null)} style:animation-delay={`${Math.min(i, 15) * 30}ms`}
+      oncontextmenu={(e) => menu(e, t, i)} onkeydown={(e) => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menu(e as unknown as MouseEvent, t, i); }}
+      draggable={!!t.videoId} ondragstart={(e) => { dragFrom = onmove ? i : -1; app.dragItem = $state.snapshot(t) as Item; e.dataTransfer?.setData('text/plain', t.title); if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copyMove'; }}
       ondragover={(e) => { if (onmove) { e.preventDefault(); dragOver = i; } }} ondragleave={() => { if (dragOver === i) dragOver = -1; }}
-      ondrop={(e) => { e.preventDefault(); drop(i); }} ondragend={() => { dragFrom = -1; dragOver = -1; }}>
+      ondrop={(e) => { e.preventDefault(); drop(i); }} ondragend={() => { dragFrom = -1; dragOver = -1; app.dragItem = null; }}>
       <div class="lead">
         {#if onmove}<span class="grip" title="Drag to reorder"><GripVertical size={15} /></span>{/if}
         {#if numbered}<span class="num">{i + 1}</span>{/if}
@@ -87,8 +90,10 @@
           <button class="icon-btn sm" aria-label="Add to playlist" title="Add to playlist" onclick={() => (app.pickFor = [$state.snapshot(t) as Item])}><ListMusic size={16} /></button>
           <button class="icon-btn sm" aria-label="Add to queue" title="Add to queue" onclick={() => player.addToQueue([t])}><ListPlus size={16} /></button>
           {#if !local}<button class="icon-btn sm" aria-label="Download" title="Download" onclick={() => dl(t)}><Download size={16} /></button>{/if}
-          {#if onremove}<button class="icon-btn sm" aria-label="Remove from playlist" title="Remove from playlist" onclick={() => onremove(i)}><X size={16} /></button>{/if}
+          {#if onremove}<button class="icon-btn sm" aria-label={removeLabel} title={removeLabel} onclick={() => onremove(i)}><X size={16} /></button>{/if}
         </div>
+        {#if meta}<span class="metatext subtle">{meta(t, i)}</span>{/if}
+        <button class="icon-btn sm more" aria-label="More actions" aria-haspopup="menu" title="More (right-click)" onclick={(e) => menu(e, t, i)}><Ellipsis size={17} /></button>
         <span class="dur muted">{t.duration ? fmtTime(t.duration) : ''}</span>
       </div>
     </div>
@@ -96,6 +101,7 @@
 </div>
 
 <style>
+  .row.off { opacity: 0.42; }
   .list { display: grid; gap: 2px; }
   .heart { opacity: 0; }
   .row:hover .heart, .heart.on { opacity: 1; }
@@ -130,5 +136,8 @@
   .actions { display: flex; opacity: 0; transition: opacity 0.15s var(--ease); }
   .row:hover .actions, .actions:focus-within { opacity: 1; }
   .cached { color: var(--turquoise); display: grid; place-items: center; }
+  .more { opacity: 0; }
+  .row:hover .more, .more:focus-visible { opacity: 1; }
+  .metatext { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .dur { width: 48px; text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
 </style>

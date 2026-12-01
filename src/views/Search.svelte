@@ -1,19 +1,24 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { Search as SearchIcon, X, SearchX } from '@lucide/svelte';
   import { api, errText, type Section } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import Shelf from '../components/Shelf.svelte';
   import Skeletons from '../components/Skeletons.svelte';
+  import SponsorEmpty from '../components/sponsor/SponsorEmpty.svelte';
 
   let { q = '' }: { q?: string } = $props();
   const filters = [
     { id: '', label: 'All' }, { id: 'songs', label: 'Songs' }, { id: 'albums', label: 'Albums' },
     { id: 'artists', label: 'Artists' }, { id: 'playlists', label: 'Playlists' }, { id: 'videos', label: 'Videos' },
   ];
-  let query = $state(q);
-  let filter = $state('');
-  let results = $state<Section[] | null>(null);
+  // Back / forward restore what this page showed (typed query, filter, results) instead of an empty page.
+  type Snap = { query: string; filter: string; results: Section[] | null };
+  const snapKey = 'snap:' + JSON.stringify(app.view);
+  const snap = app.getPage<Snap>(snapKey);
+  let query = $state(snap?.query ?? q);
+  let filter = $state(snap?.filter ?? '');
+  let results = $state<Section[] | null>(snap?.results ?? null);
   let loading = $state(false);
   let error = $state('');
   let suggestions = $state<string[]>([]);
@@ -22,7 +27,8 @@
   let sugTimer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
 
-  onMount(() => { input?.focus(); if (query) run(); });
+  onMount(() => { input?.focus(); if (query && !snap?.results) run(); });
+  onDestroy(() => { if (results || query) app.setPage(snapKey, $state.snapshot({ query, filter, results })); });
   $effect(() => { if (app.searchFocusTick) { input?.focus(); input?.select(); } });
 
   async function run(text = query) {
@@ -72,6 +78,7 @@
     <div class="empty"><div class="glyph"><SearchX size={24} /></div><h3>Search failed</h3><p>{error}</p><button class="btn" onclick={() => run()}>Retry</button></div>
   {:else if results && !results.length}
     <div class="empty"><div class="glyph"><SearchX size={24} /></div><h3>No results</h3><p>Try a different spelling or filter.</p></div>
+    <SponsorEmpty />
   {:else if results}
     {#each results as s, i (i)}<Shelf section={s} />{/each}
   {:else}
@@ -81,7 +88,7 @@
 
 <style>
   .bar { position: relative; display: flex; align-items: center; gap: 12px; padding: 0 14px; height: 52px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); max-width: 720px; }
-  .bar:focus-within { border-color: var(--turquoise); color: var(--text); }
+  .bar:focus-within { border-color: var(--accent); color: var(--text); }
   input { flex: 1; background: none; border: 0; outline: 0; color: var(--text); font: inherit; font-size: 16px; }
   .sug { position: absolute; top: 58px; left: 0; right: 0; z-index: 10; list-style: none; margin: 0; padding: 6px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border-strong); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); }
   .sug button { width: 100%; display: flex; gap: 12px; align-items: center; padding: 9px 12px; border-radius: 8px; color: var(--text); text-align: left; }

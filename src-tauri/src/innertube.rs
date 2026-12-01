@@ -420,6 +420,13 @@ pub fn collect_sections(v: &Value, out: &mut Vec<Section>) {
                     }
                     "musicCarouselShelfRenderer" => {
                         let title = text(at(c, &["header", "musicCarouselShelfBasicHeaderRenderer", "title"]));
+                        let items = items_of(c.get("contents"));
+                        // "Quick picks"-style shelves hold song rows (musicResponsiveListItemRenderer): show them as a grid.
+                        let rows = c.get("contents").and_then(Value::as_array).is_some_and(|a| a.first().is_some_and(|x| x.get("musicResponsiveListItemRenderer").is_some()));
+                        out.push(Section { title, layout: if rows { "grid" } else { "carousel" }.into(), items });
+                    }
+                    "musicImmersiveCarouselShelfRenderer" => {
+                        let title = text(at(c, &["header", "musicImmersiveCarouselShelfBasicHeaderRenderer", "title"]));
                         out.push(Section { title, layout: "carousel".into(), items: items_of(c.get("contents")) });
                     }
                     "musicCardShelfRenderer" => out.push(card_shelf(c)),
@@ -488,6 +495,55 @@ fn continuation_token(v: &Value) -> Option<String> {
 pub struct InnerTube {
     net: Arc<Net>,
     auth: Arc<Auth>,
+    /// visitorData from YouTube, kept per auth state (signed in / out) so feeds stay consistent.
+    visitor: parking_lot::RwLock<Option<(bool, String)>>,
+    account: parking_lot::RwLock<Option<(bool, Option<String>)>>,
+}
+
+/// Mood / genre filter chip at the top of Home.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Chip {
+    pub title: String,
+    pub params: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeFeed {
+    pub sections: Vec<Section>,
+    pub chips: Vec<Chip>,
+    /// Signed-in account name when the feed is personalized.
+    pub account: Option<String>,
+    /// Token for the next page (infinite scroll); None at the end of the feed.
+    pub continuation: Option<String>,
+}
+
+/// One continuation page of the Home feed.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HomePage {
+    pub sections: Vec<Section>,
+    pub continuation: Option<String>,
+}
+
+/// Next-page token of a feed continuation response (the section list's own, not a shelf's).
+fn page_token(v: &Value) -> Option<String> {
+    find_first(v, "sectionListContinuation").and_then(continuation_token).or_else(|| continuation_token(v))
+}
+
+fn chips_of(v: &Value) -> Vec<Chip> {
+    let mut all = vec![];
+    find_all(v, "chipCloudChipRenderer", &mut all);
+    all.iter()
+        .map(|c| Chip {
+            title: text(c.get("text")),
+            params: find_first(c.get("navigationEndpoint").unwrap_or(&Value::Null), "params").and_then(Value::as_str).map(String::from),
+            selected: c.get("isSelected").and_then(Value::as_bool).unwrap_or(false),
+        })
+        .filter(|c| !c.title.is_empty())
+        .collect()
 }
 
 pub fn web_remix_context() -> Value {
@@ -499,13 +555,32 @@ pub fn web_remix_context() -> Value {
 
 impl InnerTube {
     pub fn new(net: Arc<Net>, auth: Arc<Auth>) -> Self {
-        Self { net, auth }
+        Self { net, auth, visitor: Default::default(), account: Default::default() }
     }
 
-    async fn post(&self, endpoint: &str, mut body: Value, query: &str) -> Result<Value> {
+    async fn post(&self, endpoint: &str, body: Value, query: &str) -> Result<Value> {
+        let signed = self.auth.status().signed_in;
+        let vis = self.visitor.read().as_ref().filter(|(s, _)| *s == signed).map(|(_, v)| v.clone());
+        let v = self.post_raw(endpoint, body, query, vis).await?;
+        if let Some(nv) = v.pointer("/responseContext/visitorData").and_then(Value::as_str) {
+            let mut g = self.visitor.write();
+            if g.as_ref().is_none_or(|(s, _)| *s != signed) {
+                *g = Some((signed, nv.to_string()));
+            }
+        }
+        Ok(v)
+    }
+
+    async fn post_raw(&self, endpoint: &str, mut body: Value, query: &str, visitor: Option<String>) -> Result<Value> {
         body["context"] = web_remix_context();
+        if let Some(vd) = &visitor {
+            body["context"]["client"]["visitorData"] = json!(vd);
+        }
         let url = format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false{query}");
-        let auth_headers = self.auth.headers().await;
+        let mut auth_headers = self.auth.headers().await;
+        if let Some(vd) = visitor {
+            auth_headers.push(("X-Goog-Visitor-Id".into(), vd));
+        }
         let build = |c: &reqwest::Client| {
             let mut rb = c
                 .post(&url)
@@ -619,23 +694,65 @@ impl InnerTube {
     }
 
     pub async fn home(&self) -> Result<Vec<Section>> {
-        let v = self.browse("FEmusic_home").await?;
-        let mut out = sections_of(&v);
-        let mut token = find_first(&v, "sectionListRenderer").and_then(continuation_token);
-        for _ in 0..2 {
-            let Some(t) = token.take() else { break };
-            match self.browse_continuation(&t).await {
-                Ok(c) => {
-                    out.extend(sections_of(&c));
-                    token = continuation_token(&c);
-                }
-                Err(e) => {
-                    tracing::warn!("home continuation failed: {e}");
-                    break;
-                }
+        Ok(self.home_feed(None).await?.sections)
+    }
+
+    /// Next page of the Home feed (YouTube order kept; shelf titles as YouTube sends them).
+    pub async fn home_more(&self, token: &str) -> Result<HomePage> {
+        let c = self.browse_continuation(token).await?;
+        let next = page_token(&c).filter(|t| t != token);
+        Ok(HomePage { sections: sections_of(&c), continuation: next })
+    }
+
+    /// Signed-in account name, cached per auth state.
+    async fn cached_account(&self) -> Option<String> {
+        let signed = self.auth.status().signed_in;
+        if !signed {
+            return None;
+        }
+        if let Some((s, n)) = self.account.read().clone() {
+            if s == signed {
+                return n;
             }
         }
-        Ok(out)
+        let n = self.account_name().await.ok().flatten();
+        *self.account.write() = Some((signed, n.clone()));
+        n
+    }
+
+    /// FEmusic_home (personalized when signed in) with continuations and the mood chips.
+    pub async fn home_feed(&self, params: Option<&str>) -> Result<HomeFeed> {
+        let mut body = json!({ "browseId": "FEmusic_home" });
+        if let Some(p) = params.filter(|p| !p.is_empty()) {
+            body["params"] = json!(p);
+        }
+        let v = self.post("browse", body, "").await?;
+        let chips = chips_of(&v);
+        let out = sections_of(&v);
+        // First page only: the rest streams in via home_more() as the user scrolls.
+        let list = find_first(&v, "sectionListRenderer");
+        let continuation = list.and_then(|s| s.get("continuations")).and_then(continuation_token).or_else(|| list.and_then(continuation_token));
+        let account = self.cached_account().await;
+        tracing::info!(
+            "home ({}) {} shelves: {} | chips: {}",
+            account.as_deref().unwrap_or("signed out"),
+            out.len(),
+            out.iter().map(|s| s.title.as_str()).collect::<Vec<_>>().join(" / "),
+            chips.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join(", ")
+        );
+        Ok(HomeFeed { sections: out, chips, account, continuation })
+    }
+
+    /// Explore tab: new releases, charts, moods (one request, no continuations).
+    pub async fn explore(&self) -> Result<Vec<Section>> {
+        let v = self.browse("FEmusic_explore").await?;
+        Ok(sections_of(&v))
+    }
+
+    /// Other top-level feeds: charts (FEmusic_charts), moods & genres (FEmusic_moods_and_genres), new releases.
+    pub async fn feed(&self, browse_id: &str) -> Result<Vec<Section>> {
+        let v = self.browse(browse_id).await?;
+        Ok(sections_of(&v))
     }
 
     async fn collection(&self, browse_id: &str, kind: &str) -> Result<Collection> {
@@ -744,13 +861,17 @@ impl InnerTube {
     /// Up-next / radio queue for autoplay.
     pub async fn next(&self, video_id: &str, playlist_id: Option<&str>) -> Result<Vec<Item>> {
         let pl = playlist_id.map(String::from).unwrap_or_else(|| format!("RDAMVM{video_id}"));
-        let body = json!({
+        let mut body = json!({
             "videoId": video_id,
             "playlistId": pl,
             "isAudioOnly": true,
             "enablePersistentPlaylistPanel": true,
             "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
         });
+        // A mix / radio playlist can be started without a seed track.
+        if video_id.is_empty() {
+            body.as_object_mut().map(|o| o.remove("videoId"));
+        }
         let v = self.post("next", body, "").await?;
         let mut panels = vec![];
         find_all(&v, "playlistPanelVideoRenderer", &mut panels);
@@ -760,6 +881,56 @@ impl InnerTube {
             .filter_map(parse_panel)
             .filter(|i| seen.insert(i.video_id.clone()))
             .collect())
+    }
+
+    /// Audio-only song (ATV) counterpart of a music video, from the watch panel's song/video switch.
+    pub async fn counterpart(&self, video_id: &str) -> Result<Option<String>> {
+        let v = self.post("next", json!({ "videoId": video_id, "isAudioOnly": true }), "").await?;
+        let mut ws = vec![];
+        find_all(&v, "playlistPanelVideoWrapperRenderer", &mut ws);
+        for w in &ws {
+            let primary = find_first(w.get("primaryRenderer").unwrap_or(&Value::Null), "videoId").and_then(Value::as_str);
+            let alt = w.get("counterpart").and_then(|c| find_first(c, "playlistPanelVideoRenderer")).and_then(|p| p.get("videoId")).and_then(Value::as_str);
+            if let Some(a) = alt {
+                if primary == Some(video_id) || ws.len() == 1 {
+                    if a != video_id {
+                        return Ok(Some(a.to_string()));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Best Songs-search match for title + artist (duration within 5 s when known).
+    pub async fn song_match(&self, title: &str, artist: &str, duration: Option<u32>, exclude: &str) -> Result<Option<String>> {
+        let q = format!("{title} {artist}");
+        let secs = self.search(q.trim(), Some("songs")).await?;
+        let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let base = |s: &str| norm(s.split(|c| c == '(' || c == '[' || c == '-').next().unwrap_or(s));
+        let (t0, a0) = (base(title), norm(artist));
+        let mut best: Option<(i32, String)> = None;
+        for it in secs.iter().flat_map(|s| s.items.iter()) {
+            let Some(id) = it.video_id.as_deref() else { continue };
+            if id == exclude || (it.kind != "song" && it.kind != "video") {
+                continue;
+            }
+            let t = base(&it.title);
+            let mut score = 0i32;
+            if !t0.is_empty() && (t == t0 || t.contains(&t0) || t0.contains(&t)) { score += 3; }
+            let arts = norm(&it.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(" "));
+            if !a0.is_empty() && (arts.contains(&a0) || a0.contains(&arts) && !arts.is_empty()) { score += 2; }
+            match (duration, it.duration) {
+                (Some(d), Some(x)) if (i64::from(d) - i64::from(x)).abs() <= 5 => score += 3,
+                (Some(_), Some(_)) => score -= 3,
+                _ => {}
+            }
+            if it.kind == "song" { score += 1; }
+            if score >= 5 && best.as_ref().is_none_or(|b| score > b.0) {
+                best = Some((score, id.to_string()));
+            }
+        }
+        Ok(best.map(|b| b.1))
     }
 
     /// YouTube Music's own (unsynced) lyrics: next -> lyrics tab browseId (MPLY...) -> browse.
@@ -796,6 +967,11 @@ impl InnerTube {
             .flat_map(|s| s.items)
             .filter(|i| i.kind == "playlist")
             .collect())
+    }
+
+    /// Raw browse request (charts, moods & genres): `body` holds browseId / params / formData; returns the JSON response.
+    pub async fn browse_json(&self, body: Value) -> Result<Value> {
+        self.post("browse", body, "").await
     }
 
     pub async fn rate(&self, video_id: &str, like: bool) -> Result<()> {

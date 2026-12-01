@@ -51,16 +51,16 @@ fn kr(name: &str) -> Option<keyring::Entry> {
     keyring::Entry::new(KR_SERVICE, name).ok()
 }
 
-fn kr_get(name: &str) -> Option<String> {
+pub fn kr_get(name: &str) -> Option<String> {
     kr(name).and_then(|e| e.get_password().ok())
 }
 
-fn kr_set(name: &str, value: &str) -> Result<()> {
+pub fn kr_set(name: &str, value: &str) -> Result<()> {
     kr(name).ok_or_else(|| anyhow!("credential store unavailable"))?.set_password(value)?;
     Ok(())
 }
 
-fn kr_del(name: &str) {
+pub fn kr_del(name: &str) {
     if let Some(e) = kr(name) {
         let _ = e.delete_credential();
     }

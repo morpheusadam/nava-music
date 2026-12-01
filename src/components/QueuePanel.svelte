@@ -3,6 +3,7 @@
   import { artistsText, fmtTime } from '../lib/api';
   import { app, player } from '../lib/state.svelte';
   import Art from './Art.svelte';
+  import SponsorEmpty from './sponsor/SponsorEmpty.svelte';
 </script>
 
 <aside class="queue" aria-label="Queue">
@@ -13,11 +14,13 @@
   </div>
   {#if !player.queue.length}
     <div class="empty"><div class="glyph"><AudioLines size={24} /></div><h3>Nothing queued</h3><p>Play a song and Nava fills the queue with a radio mix.</p></div>
+    <SponsorEmpty />
   {:else}
     <div class="list">
       {#each player.queue as t, i (t.videoId + ':' + i)}
         <div class="row" class:cur={i === player.index} class:past={i < player.index} role="button" tabindex="0"
-          ondblclick={() => player.playAt(i)} onkeydown={(e) => e.key === 'Enter' && player.playAt(i)}>
+          ondblclick={() => player.playAt(i)} onkeydown={(e) => { if (e.key === 'Enter') player.playAt(i); else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) app.openMenu(e as unknown as MouseEvent, t, i !== player.index ? { onRemove: () => player.removeAt(i), removeLabel: 'Remove from queue' } : {}); }}
+          oncontextmenu={(e) => app.openMenu(e, t, i !== player.index ? { onRemove: () => player.removeAt(i), removeLabel: 'Remove from queue' } : {})}>
           <Art src={t.thumbnail} size={40} radius={6} />
           <div class="meta">
             <div class="title ellipsis">{t.title}</div>
@@ -35,7 +38,7 @@
 </aside>
 
 <style>
-  .queue { grid-area: queue; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: rgba(15, 14, 28, 0.6); animation: fade-in 0.2s var(--ease); }
+  .queue { grid-area: queue; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: rgba(22, 23, 27, 0.6); animation: fade-in 0.2s var(--ease); }
   .head { display: flex; align-items: center; gap: 10px; padding: 16px 14px 10px 18px; }
   h3 { margin: 0; font-size: 16px; }
   .head .subtle { font-size: 12px; flex: 1; }
