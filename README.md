@@ -47,22 +47,30 @@ Windows SmartScreen may warn you the first time, because the installer is not co
 | Area | What you get |
 |---|---|
 | **Discover** | The YouTube Music home feed, in YouTube's own order, with mood chips and infinite scroll. Personalized when you are signed in. |
-| **Top Charts** | Top songs, top videos, trending and top artists for Global and every country YouTube offers, with rank movement arrows. |
+| **Top Charts** | Top songs, top videos, trending and top artists for Global and every country YouTube offers, with rank movement arrows. A **Best of** tab adds curated lists (Persian, Kurdish, Spanish, Classical, golden-era hits and more). |
+| **AI assistant** | Ask in plain language, in English or Persian: "play something calm for studying", "make a playlist of happy Persian songs". It searches, plays, queues, builds playlists, reads your favourites, history and charts, and likes or dislikes songs. Uses Google Gemini with your own free key; built so other AI providers can be added later. |
+| **MCP server** | Let other AI apps (Claude Desktop, Claude Code, Cursor) control Nava through the Model Context Protocol: `nava.exe --mcp`, or the token-protected loopback endpoint. See [docs/MCP.md](docs/MCP.md). |
+| **Phone mode** | One click on the phone icon next to the logo turns the window into a small, phone-style player with artwork, controls, an Up next sheet and always-on-top. |
+| **Backup** | Export and import one `.zip` backup. Choose the parts (settings, favourites, playlists, history, liked, disliked, radio stations, downloaded files) or everything; restore by merging or replacing. No keys or passwords are included. |
 | **Radio** | Endless song and artist radio, mood and genre stations, plus thousands of live internet radio stations from [Radio Browser](https://www.radio-browser.info), including Persian stations. |
 | **MIX** | One endless shuffle of your downloads, likes, favourites, recent plays and your Navidrome server. No artist plays twice in a row. |
 | **Lyrics** | Synced lyrics from LRCLIB, with an optional second line translated by Gemini (bring your own free key). |
 | **Visualizers** | 31 visualizer styles in a resizable strip or full screen. |
-| **Pets** | Nine original pixel pets (Shiba, Kitsune, Tanuki, Red panda, Bunny, Penguin, Hamster, Mochi slime and Chibi dragon) plus the Neko cat in four colours. They walk along the player bar, chase your mouse and react to the mood of the music: sad, happy, energetic, calm, romantic or intense. |
+| **Pets** | Nine original pixel pets (Shiba, Kitsune, Tanuki, Red panda, Bunny, Penguin, Hamster, Mochi slime and Chibi dragon) plus the Neko cat in four colours. They walk along the player bar, chase your mouse and react to the mood of the music: sad, happy, energetic, calm, romantic or intense. In Smart mode the pet comes and goes by itself. |
 | **Extra Sound** | Volume boost up to 300% with a limiter so loud tracks don't distort. Also loudness normalization, bass and clarity boost, a 10-band EQ with presets and a night mode. |
 | **Audio FX** | Live effects while the song plays: reverb, 8D audio, headphone surround, echo, slowed + reverb, nightcore, karaoke, lo-fi, chorus, flanger and more. Press `E`. |
 | **Navidrome** | Stream your own music server (Subsonic API) next to YouTube Music, with scrobbling. |
-| **Library** | Liked songs, favourites, playlists, smart playlists, local files, and a smart cleanup that removes favourites you have not played in 20 days. |
+| **Library** | Liked songs, favourites grouped by style, playlists (with a quick **+ Add to playlist** button on the player), smart playlists, local files, and a smart cleanup that removes favourites you have not played in 20 days. **Dislike** hides a song everywhere. |
 | **Downloads** | Save tracks as Opus or MP3 320 with tags and cover art. |
 | **Spotify import** | Bring your Spotify playlists over with a small export script. |
 | **Speed** | A warm `yt-dlp` worker, lane racing and pre-resolving. New tracks usually start in 3 to 5 seconds, and cached ones start instantly. |
 | **Cache** | Cache-as-you-play. A song you play again uses no data. |
 | **Privacy** | No tracking. Keys and cookies stay in Windows Credential Manager. |
-| **Desktop** | Media keys and the Windows media flyout, tray menu, single instance, low resource mode. |
+| **Desktop** | Media keys and the Windows media flyout (one clean media session, so docks and widgets such as Seelen UI show Nava correctly), tray menu, single instance, low resource mode. |
+
+## What's new in 0.2.3
+
+AI music assistant, MCP server, backup and restore, phone mode, the **+ Add to playlist** button, curated **Best of** charts, favourites grouped by style, Dislike, and the pet Smart mode. The installer on the Releases page is still 0.2.0; to try 0.2.3 now, [build from source](#build-from-source).
 
 ## Feature highlights
 
