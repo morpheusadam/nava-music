@@ -336,8 +336,21 @@ pub async fn charts_page(st: S<'_>, country: Option<String>, force: Option<bool>
     }
 }
 
+fn drop_blocked(st: &AppState, mut l: ChartList) -> ChartList {
+    let b = st.library.blocked_set();
+    if !b.is_empty() {
+        l.entries.retain(|e| !e.item.video_id.as_ref().is_some_and(|v| b.contains(v)));
+    }
+    l
+}
+
 #[tauri::command]
 pub async fn chart_list(st: S<'_>, id: String, force: Option<bool>) -> Result<ChartList, String> {
+    let r = chart_list_raw(&st, id, force).await;
+    r.map(|l| drop_blocked(&st, l))
+}
+
+async fn chart_list_raw(st: &AppState, id: String, force: Option<bool>) -> Result<ChartList, String> {
     if !valid_browse_id(&id) {
         return Err("bad chart id".into());
     }
@@ -378,6 +391,130 @@ pub async fn chart_list(st: S<'_>, id: String, force: Option<bool>) -> Result<Ch
         }
         Ok(_) => Err("This chart is empty right now".into()),
         Err(e) => Err(e),
+    }
+}
+
+// ---------------------------------------------------------------- curated "Best of" lists
+
+/// Curated lists: each is the top community playlist YouTube Music finds for every query, merged and deduped.
+/// The "mine" lists target the owner's teens and twenties (born ~1991: 2003-2013, Persian decade 1380s).
+const PICKS: &[(&str, &[&str])] = &[
+    ("persian", &["Top Persian Songs", "Best Persian Songs", "Most Played Persian Songs"]),
+    ("kurdish", &["Kurdish Sorani songs", "Most Viewed Kurdish Songs", "Best Kurdish Sorani music"]),
+    ("spanish", &["Popular Spanish songs", "Best Spanish Songs", "Latino hits"]),
+    ("classical", &["Classical Essentials", "Best of Classical Music Mozart Beethoven", "Greatest classical masterpieces"]),
+    ("golden", &["Oldies but Goodies 50's 60's 70's", "Greatest Hits Golden Oldies 60s 70s", "Legendary American singers greatest hits"]),
+    ("my-english", &["Top Hits 2000-2013", "Throwback 2000s Hits", "Best of 2010-2013 hits"]),
+    ("my-persian", &["Old 2000s Persian music اهنگ های دهه ۸۰", "Persian music 2010-2015", "Persian pop 2000s classics"]),
+    ("my-kurdish", &["gorani kurdi kon 2000s", "Kurdish Classics", "Kurdish Old Songs"]),
+];
+
+const PICK_TTL: u64 = 24 * 3600;
+
+/// Ids of the curated lists (used by the AI tools).
+pub fn pick_ids() -> Vec<&'static str> {
+    PICKS.iter().map(|(k, _)| *k).collect()
+}
+
+fn norm_title(t: &str) -> String {
+    let t = t.to_lowercase();
+    let cut = t.find(['(', '[', '|']).unwrap_or(t.len());
+    t[..cut].chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Round-robin merge of several playlists: no repeated video, no repeated title, at most `cap` entries.
+fn merge_lists(lists: Vec<Vec<Item>>, cap: usize) -> Vec<ChartEntry> {
+    let mut out: Vec<ChartEntry> = vec![];
+    let mut seen_v = std::collections::HashSet::new();
+    let mut seen_t = std::collections::HashSet::new();
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    'outer: for i in 0..longest {
+        for l in &lists {
+            let Some(it) = l.get(i) else { continue };
+            let Some(v) = it.video_id.clone() else { continue };
+            let nt = norm_title(&it.title);
+            if !seen_v.insert(v) || (!nt.is_empty() && !seen_t.insert(nt)) {
+                continue;
+            }
+            out.push(ChartEntry { rank: out.len() as u32 + 1, movement: String::new(), item: it.clone() });
+            if out.len() >= cap {
+                break 'outer;
+            }
+        }
+    }
+    out
+}
+
+async fn build_pick(st: &AppState, queries: &[&str]) -> Result<ChartList> {
+    let mut used: Vec<String> = vec![];
+    let mut lists = vec![];
+    let mut thumb0 = None;
+    for q in queries {
+        let secs = match st.yt.search(q, Some("playlists")).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("pick search {q:?} failed: {e}");
+                continue;
+            }
+        };
+        let pl = secs.iter().flat_map(|s| s.items.iter()).find(|i| {
+            i.kind == "playlist" && i.playlist_id.as_ref().is_some_and(|p| !used.contains(p))
+        });
+        let Some(pl) = pl else { continue };
+        let pid = pl.playlist_id.clone().unwrap_or_default();
+        used.push(pid.clone());
+        match st.yt.playlist(&pid).await {
+            Ok(c) => {
+                if thumb0.is_none() {
+                    thumb0 = pl.thumbnail.clone().or(c.thumbnail.clone());
+                }
+                lists.push(c.tracks.into_iter().filter(|t| t.video_id.is_some()).collect::<Vec<_>>());
+            }
+            Err(e) => tracing::warn!("pick playlist {pid} failed: {e}"),
+        }
+    }
+    let entries = merge_lists(lists, 120);
+    if entries.is_empty() {
+        return Err(anyhow!("YouTube Music returned nothing for this list"));
+    }
+    Ok(ChartList { thumbnail: thumb0, entries, ..Default::default() })
+}
+
+#[tauri::command]
+pub async fn chart_pick(st: S<'_>, id: String, force: Option<bool>) -> Result<ChartList, String> {
+    let r = chart_pick_raw(&st, id, force).await;
+    r.map(|l| drop_blocked(&st, l))
+}
+
+async fn chart_pick_raw(st: &AppState, id: String, force: Option<bool>) -> Result<ChartList, String> {
+    let Some((_, queries)) = PICKS.iter().find(|(k, _)| *k == id) else { return Err("unknown list".into()) };
+    let key = format!("pick-{id}");
+    let old: Option<Stored<ChartList>> = load(&key);
+    if let Some(o) = &old {
+        if !force.unwrap_or(false) && now().saturating_sub(o.at) < PICK_TTL && !o.data.entries.is_empty() {
+            let mut l = o.data.clone();
+            l.fetched_at = o.at;
+            l.cached = true;
+            return Ok(l);
+        }
+    }
+    match build_pick(st, queries).await {
+        Ok(mut l) => {
+            l.id = format!("pick:{id}");
+            l.fetched_at = now();
+            save(&key, &Stored { at: l.fetched_at, data: l.clone(), base: HashMap::new() });
+            Ok(l)
+        }
+        Err(e) => match old {
+            Some(o) => {
+                let mut l = o.data;
+                l.fetched_at = o.at;
+                l.cached = true;
+                l.stale = true;
+                Ok(l)
+            }
+            None => Err(e.to_string()),
+        },
     }
 }
 
@@ -483,6 +620,17 @@ mod tests {
         assert_eq!(plain.entries[0].movement, "up");
         assert_eq!(plain.entries[1].movement, "down");
         assert_eq!(plain.entries[2].movement, "new");
+    }
+
+    #[test]
+    fn merge_dedupes_and_interleaves() {
+        let it = |t: &str, v: &str| Item { kind: "song".into(), title: t.into(), video_id: Some(v.into()), ..Default::default() };
+        let a = vec![it("One (Official Video)", "a1"), it("Two", "a2")];
+        let b = vec![it("ONE", "b1"), it("Three", "b3"), it("Two", "a2")];
+        let m = merge_lists(vec![a, b], 10);
+        let titles: Vec<_> = m.iter().map(|e| e.item.title.as_str()).collect();
+        assert_eq!(titles, vec!["One (Official Video)", "Two", "Three"]);
+        assert_eq!(m[2].rank, 3);
     }
 
     #[test]

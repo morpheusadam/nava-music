@@ -80,6 +80,42 @@ pub struct Settings {
     pub servers: Vec<crate::subsonic::ServerCfg>,
     /// Extra Sound (boost / EQ / loudness) and live FX; applied in the WebView with native Web Audio nodes.
     pub sound: Sound,
+    /// AI assistant + MCP server.
+    pub ai: AiSettings,
+    /// Backup: which parts are exported/imported and where backups go.
+    pub backup: BackupSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiSettings {
+    /// "gemini" (only one implemented now; see ai/mod.rs PROVIDERS).
+    pub provider: String,
+    /// Preferred model ("" = automatic fallback list).
+    pub model: String,
+    /// Serve the music tools to outside AI apps over MCP (loopback only, token protected).
+    pub mcp: bool,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self { provider: "gemini".into(), model: String::new(), mcp: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BackupSettings {
+    /// Parts included by default: settings, favorites, playlists, history, liked, disliked, radio, files.
+    pub parts: Vec<String>,
+    /// Folder for new backups ("" = "Nava Backups" in Documents).
+    pub dir: String,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self { parts: ["settings", "favorites", "playlists", "history", "liked", "disliked", "radio"].iter().map(|s| s.to_string()).collect(), dir: String::new() }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,11 +214,13 @@ pub struct Pet {
     pub mood_reactive: bool,
     /// Shows the detected mood under the pet settings.
     pub debug: bool,
+    /// Smart mode: the pet comes and goes by itself instead of always being there.
+    pub smart: bool,
 }
 
 impl Default for Pet {
     fn default() -> Self {
-        Self { enabled: true, kind: "shiba".into(), size: 1.0, chase_mouse: true, mood_reactive: true, debug: false }
+        Self { enabled: true, kind: "shiba".into(), size: 1.0, chase_mouse: true, mood_reactive: true, debug: false, smart: false }
     }
 }
 
@@ -256,6 +294,8 @@ impl Default for Settings {
             mix: Default::default(),
             show_sponsors: true,
             sound: Default::default(),
+            ai: Default::default(),
+            backup: Default::default(),
             servers: vec![],
             local_folders: dirs::audio_dir().map(|p| vec![p.to_string_lossy().into_owned()]).unwrap_or_default(),
         }

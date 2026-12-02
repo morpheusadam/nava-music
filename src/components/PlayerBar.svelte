@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1, Heart, Star, Volume2, Volume1, VolumeX, ListMusic, MicVocal, Maximize2, LoaderCircle, HardDriveDownload, AudioLines, Maximize, Zap, Sparkles } from '@lucide/svelte';
-  import { fmtTime, artistsText } from '../lib/api';
+  import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1, Heart, Star, ThumbsDown, Volume2, Volume1, VolumeX, ListMusic, MicVocal, Maximize2, LoaderCircle, HardDriveDownload, AudioLines, Maximize, Zap, Sparkles, ListPlus } from '@lucide/svelte';
+  import { fmtTime, artistsText, type Item } from '../lib/api';
   import { app, player } from '../lib/state.svelte';
   import { levelOf, setLevel, patchSound } from '../lib/audiofx';
   import Art from './Art.svelte';
@@ -46,6 +46,14 @@
       <button class="icon-btn sm star" class:fav aria-label={fav ? 'Remove from Favorites' : 'Add to Favorites'} title={fav ? 'Remove from Favorites' : 'Add to Favorites'} onclick={() => player.toggleFavorite(cur)}>
         <Star size={17} fill={fav ? 'currentColor' : 'none'} />
       </button>
+      {#if cur.videoId && !cur.videoId.startsWith('radio:')}
+        <button class="icon-btn sm" aria-label="Add to playlist" title="Add to playlist" onclick={() => (app.pickFor = [$state.snapshot(cur) as Item])}>
+          <ListPlus size={17} />
+        </button>
+        <button class="icon-btn sm" aria-label="Dislike - never play this song again" title="Dislike - never play this song again" onclick={() => player.toggleBlock(cur)}>
+          <ThumbsDown size={16} />
+        </button>
+      {/if}
     {/if}
   </div>
 

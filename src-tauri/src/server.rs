@@ -35,6 +35,7 @@ pub async fn serve(listener: std::net::TcpListener, state: Arc<AppState>) {
         .route("/srvart/:sid/:cover", get(srv_art))
         .route("/radio/:uuid", get(radio_stream))
         .route("/radioart", get(radio_art))
+        .route("/mcp", axum::routing::post(crate::ai::mcp::http_post).get(crate::ai::mcp::http_get))
         .with_state(state);
     let listener = match tokio::net::TcpListener::from_std(listener) {
         Ok(l) => l,

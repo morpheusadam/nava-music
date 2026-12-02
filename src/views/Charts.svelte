@@ -6,8 +6,9 @@
   import Art from '../components/Art.svelte';
   import Skeletons from '../components/Skeletons.svelte';
 
-  type Tab = 'songs' | 'videos' | 'trending' | 'artists' | 'genres';
+  type Tab = 'picks' | 'songs' | 'videos' | 'trending' | 'artists' | 'genres';
   const TABS: { id: Tab; label: string }[] = [
+    { id: 'picks', label: 'Best of' },
     { id: 'songs', label: 'Top Songs' }, { id: 'videos', label: 'Top Videos' }, { id: 'trending', label: 'Trending' },
     { id: 'artists', label: 'Top Artists' }, { id: 'genres', label: 'Genres' },
   ];
@@ -19,8 +20,20 @@
     return null;
   }
 
-  let country = $state(store('nava.charts.country') || 'ZZ');
-  let tab = $state<Tab>((store('nava.charts.tab') as Tab) || 'songs');
+  // Curated lists built from the best community playlists (backend charts.rs PICKS; same ids).
+  const PICKS: ChartRef[] = ([
+    ['persian', 'Best Persian'], ['kurdish', 'Best Kurdish (Sorani)'], ['spanish', 'Best Spanish'], ['classical', 'Classical masterpieces'],
+    ['golden', 'American golden era'], ['my-english', 'My English classics (2003-13)'], ['my-persian', 'My Persian classics (1380s)'], ['my-kurdish', 'My Kurdish classics'],
+  ] as const).map(([id, title]) => ({ id: `pick:${id}`, title, kind: 'pick', tab: 'picks', thumbnail: null }));
+
+  // v2: Global (mostly Indian hits) is no longer the default; open on "Best of" and the US chart once.
+  if (!store('nava.charts.v2')) {
+    if ((store('nava.charts.country') || 'ZZ') === 'ZZ') store('nava.charts.country', 'US');
+    store('nava.charts.tab', 'picks');
+    store('nava.charts.v2', '1');
+  }
+  let country = $state(store('nava.charts.country') || 'US');
+  let tab = $state<Tab>((store('nava.charts.tab') as Tab) || 'picks');
   // Back / forward show the last chart at once (no empty page while it refetches).
   type Snap = { country: string; page: ChartsPage; lists: Record<string, ChartList>; chosen: Record<string, string> };
   const snapKey = 'snap:' + JSON.stringify(app.view);
@@ -56,6 +69,7 @@
   }
 
   function chartsOf(t: Tab): ChartRef[] {
+    if (t === 'picks') return PICKS;
     if (!page) return [];
     if (t === 'artists') return [];
     const src = t === 'genres' ? page.genres : page.charts.filter((c) => c.tab === t);
@@ -75,7 +89,7 @@
     if (lists[id] && !force) return;
     listLoading = true; listError = '';
     try {
-      const l = await api.chartList(id, force);
+      const l = id.startsWith('pick:') ? await api.chartPick(id.slice(5), force) : await api.chartList(id, force);
       lists = { ...lists, [id]: l };
     } catch (e) {
       if (id === activeId) listError = errText(e);
@@ -192,14 +206,14 @@
 
 <div class="page">
   <header class="head">
-    <div class="title"><span class="badge"><TrendingUp size={20} /></span><div><h1>Top Charts</h1><p class="muted small">What the world is playing on YouTube Music right now.</p></div></div>
+    <div class="title"><span class="badge"><TrendingUp size={20} /></span><div><h1>Top Charts</h1><p class="muted small">{tab === 'picks' ? 'Hand-picked best-of lists, built from the most popular playlists on YouTube Music.' : 'What the world is playing on YouTube Music right now.'}</p></div></div>
     <div class="acts">
-      <label class="pick"><Globe size={15} />
+      {#if tab !== 'picks'}<label class="pick"><Globe size={15} />
         <select class="input" value={country} onchange={pickCountry} aria-label="Country">
           {#if !countries.length}<option value={country}>{country === 'ZZ' ? 'Global' : country}</option>{/if}
           {#each countries as c (c.code)}<option value={c.code}>{c.name}</option>{/each}
         </select>
-      </label>
+      </label>{/if}
       <button class="icon-btn" aria-label="Refresh charts" title="Refresh charts" onclick={refresh} disabled={refreshing}><span class="rot" class:on={refreshing}><RefreshCw size={17} /></span></button>
     </div>
   </header>

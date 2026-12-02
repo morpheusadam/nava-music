@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
-  import { api, setLoopback, errText, type AuthStatus, type DownloadItem } from './lib/api';
+  import { api, setLoopback, errText, type AuthStatus, type DownloadItem, type Item } from './lib/api';
   import { app, player, applyAccent } from './lib/state.svelte';
   import { downloads } from './lib/downloads.svelte';
   import Titlebar from './components/Titlebar.svelte';
@@ -25,6 +25,7 @@
   import Charts from './views/Charts.svelte';
   import Mix from './views/Mix.svelte';
   import ImportView from './views/Import.svelte';
+  import Assistant from './views/Assistant.svelte';
   import { sponsors } from './lib/sponsors.svelte';
   import VizStrip from './components/VizStrip.svelte';
   import Pet from './components/Pet.svelte';
@@ -32,6 +33,9 @@
   import VizFull from './components/VizFull.svelte';
   import { tap } from './lib/viz';
   import FxPanel from './components/FxPanel.svelte';
+  import { smartPet, initSmartPet } from './lib/smartpet.svelte';
+  import PhonePlayer from './components/PhonePlayer.svelte';
+  import { initPhone } from './lib/phone';
   import { bindFx, syncSound, graphNeeded, stepBoost, getSound } from './lib/audiofx';
   import type { SoundSettings } from './lib/api';
 
@@ -42,6 +46,8 @@
 
   onMount(() => {
     player.attach(audioEl);
+    initPhone();
+    initSmartPet();
     void sponsors.init();
     // Extra Sound / FX engine (src/lib/audiofx.ts): it reads and writes settings.sound through this host.
     bindFx({
@@ -63,6 +69,7 @@
         app.auth = b.auth;
         api.likedIds().then((ids) => { player.liked = Object.fromEntries(ids.map((i) => [i, true])); }).catch(() => {});
         api.favoriteIds().then((ids) => { player.fav = Object.fromEntries(ids.map((i) => [i, true])); }).catch(() => {});
+        api.blockedIds().then((ids) => { player.blocked = Object.fromEntries(ids.map((i) => [i, true])); }).catch(() => {});
         api.keepIds().then((ids) => { player.keep = Object.fromEntries(ids.map((i) => [i, true])); }).catch(() => {});
         api.cleanupRemoved().then((r) => (app.removedCount = r.length)).catch(() => {});
         api.unavailableIds().then((ids) => { player.unavailable = Object.fromEntries(ids.map((i) => [i, 'Not available in your region'])); }).catch(() => {});
@@ -84,6 +91,23 @@
       unsubs.push(await listen<{ name: string; message: string }>('proxy-switched', (e) => {
         app.toast(e.payload.message, 'info');
         if (app.settings) app.settings.activeProxy = app.settings.proxies.find((p) => p.name === e.payload.name)?.id ?? app.settings.activeProxy;
+      }));
+      unsubs.push(await listen<{ action: string; tracks?: Item[]; control?: string; playlistId?: string; videoId?: string; on?: boolean }>('ai-action', (e) => {
+        const p = e.payload;
+        if (p.action === 'play' && p.tracks?.length) player.playList(p.tracks, 0, 'assistant');
+        else if ((p.action === 'queue' || p.action === 'queue_next') && p.tracks?.length) player.addToQueue(p.tracks, p.action === 'queue_next');
+        else if (p.action === 'control') {
+          if (p.control === 'play') player.play();
+          else if (p.control === 'pause') player.pause();
+          else if (p.control === 'toggle') player.toggle();
+          else if (p.control === 'next') player.next();
+          else if (p.control === 'previous' || p.control === 'prev') player.prev();
+        } else if (p.action === 'playlists-changed') app.playlistsTick++;
+        else if ((p.action === 'favorite' || p.action === 'dislike') && p.videoId) {
+          const m = p.action === 'favorite' ? 'fav' : 'blocked';
+          player[m] = { ...player[m], [p.videoId]: !!p.on };
+          app.playlistsTick++;
+        }
       }));
       unsubs.push(await listen<string>('playback-error', (e) => app.toast(e.payload, 'error')));
       unsubs.push(await listen<{ videoId: string; message: string; unavailable: boolean }>('playback-failed', (e) => player.failed(e.payload.videoId, e.payload.message, e.payload.unavailable)));
@@ -111,6 +135,12 @@
     const t = e.target as HTMLElement | null;
     return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
   }
+
+  // Tell the backend (AI assistant) what is playing.
+  $effect(() => {
+    const cur = player.current ?? null, pl = player.playing, n = player.queue.length;
+    api.aiNow(cur ? ($state.snapshot(cur) as Item) : null, pl, n).catch(() => {});
+  });
 
   // Extra Sound / FX need the AudioContext even when the visualizer is off.
   const fxNeeded = $derived(!!app.settings?.sound && graphNeeded(app.settings.sound));
@@ -143,6 +173,7 @@
     if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); app.back(); return; }
     if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); app.forward(); return; }
     if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) { e.preventDefault(); app.refreshTick++; return; }
+    if (e.key === 'Escape' && app.phone && app.phoneQueue) { app.phoneQueue = false; return; }
     if (e.key === 'Escape' && app.fxOpen) { app.fxOpen = false; return; }
     if (e.key === 'Escape' && app.vizPicker) { app.vizPicker = false; return; }
     if (e.key === 'Escape' && app.vizOnly) { app.vizOnly = false; return; }
@@ -172,7 +203,7 @@
     else if (e.key === 'ArrowDown') { e.preventDefault(); player.setVolume(player.volume - 0.05); }
     else if (e.key.toLowerCase() === 'l' && !e.ctrlKey && e.shiftKey) player.toggleLike();
     else if (e.key.toLowerCase() === 'l' && !e.ctrlKey) app.toggleLyrics();
-    else if (e.key.toLowerCase() === 'q' && !e.ctrlKey) app.queueOpen = !app.queueOpen;
+    else if (e.key.toLowerCase() === 'q' && !e.ctrlKey) { if (app.phone) app.phoneQueue = !app.phoneQueue; else app.queueOpen = !app.queueOpen; }
     else if (e.key.toLowerCase() === 'v' && !e.ctrlKey && vizOn) { if (e.shiftKey) app.cycleVizStyle(); else app.cycleVizSize(); }
   }
 </script>
@@ -182,7 +213,7 @@
 <!-- svelte-ignore a11y_media_has_caption -->
 <audio bind:this={audioEl} preload="auto" crossorigin="anonymous"></audio>
 
-<div class="shell" class:queue={app.queueOpen && !app.vizOnly} class:vizonly={app.vizOnly && vizOn}>
+<div class="shell" class:queue={app.queueOpen && !app.vizOnly} class:vizonly={app.vizOnly && vizOn} class:phone={app.phone} inert={app.phone}>
   {#if !(app.vizOnly && vizOn)}<Titlebar /><Sidebar />{/if}
   <div class="mainwrap">
   <main class="main" id="main-scroll" bind:this={mainEl} inert={app.nowPlayingOpen}>
@@ -198,7 +229,7 @@
         {:else if app.view.name === 'mix'}<Mix />
         {:else if app.view.name === 'radio'}<Radio />
         {:else if app.view.name === 'library'}<Library />
-        {:else if app.view.name === 'favorites' || app.view.name === 'liked' || app.view.name === 'history' || app.view.name === 'local' || app.view.name === 'downloaded' || app.view.name === 'removed'}<Tracks kind={app.view.name} />
+        {:else if app.view.name === 'favorites' || app.view.name === 'liked' || app.view.name === 'history' || app.view.name === 'local' || app.view.name === 'downloaded' || app.view.name === 'removed' || app.view.name === 'blocked'}<Tracks kind={app.view.name} />
         {:else if app.view.name === 'downloads'}<Downloads />
         {:else if app.view.name === 'import'}<ImportView />
         {:else if app.view.name === 'settings'}<SettingsView section={app.view.section} />
@@ -206,6 +237,7 @@
         {:else if app.view.name === 'playlist'}<CollectionView id={app.view.id} kind="playlist" />
         {:else if app.view.name === 'artist'}<Artist id={app.view.id} />
         {:else if app.view.name === 'localplaylist'}<CollectionView id={app.view.id} kind="local" />
+        {:else if app.view.name === 'assistant'}<Assistant />
         {:else if app.view.name === 'server'}<ServerView id={app.view.id} tab={app.view.tab} />
         {/if}
        </div>
@@ -214,13 +246,15 @@
     {/if}
   </main>
   {#if vizOn}<VizStrip />{/if}
-  {#if app.settings?.pet?.enabled && !app.nowPlayingOpen}<Pet />{/if}
+  {#if smartPet.visible && !app.nowPlayingOpen && !app.phone}<Pet />{/if}
   {#if app.nowPlayingOpen}<NowPlaying />{/if}
   </div>
   {#if app.queueOpen && !(app.vizOnly && vizOn)}<QueuePanel />{/if}
   <PlayerBar />
 </div>
 
+<!-- Phone mode is a layout switch only: the shell above (and the <audio> element) stay mounted. -->
+{#if app.phone}<PhonePlayer />{/if}
 {#if app.pickFor}<PlaylistPicker />{/if}
 {#if app.menu}<TrackMenu />{/if}
 {#if app.vizFull && app.settings}<VizFull />{/if}
@@ -248,6 +282,7 @@
     grid-template-columns: var(--sidebar) 1fr 340px;
     grid-template-areas: 'title title title' 'side main queue' 'player player player';
   }
+  .shell.phone { visibility: hidden; pointer-events: none; }
   .mainwrap { grid-area: main; position: relative; min-height: 0; min-width: 0; display: grid; }
   .main { overflow-y: auto; overflow-x: hidden; position: relative; min-height: 0; }
   .vizpad { height: 96px; flex: none; }

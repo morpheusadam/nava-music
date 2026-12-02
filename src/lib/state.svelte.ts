@@ -14,7 +14,7 @@ export type View =
   | { name: 'artist'; id: string }
   | { name: 'localplaylist'; id: string }
   | { name: 'server'; id?: string; tab?: string }
-  | { name: 'favorites' } | { name: 'liked' } | { name: 'history' } | { name: 'local' } | { name: 'downloaded' } | { name: 'removed' } | { name: 'explore' } | { name: 'charts' } | { name: 'radio' } | { name: 'mix' };
+  | { name: 'favorites' } | { name: 'liked' } | { name: 'history' } | { name: 'local' } | { name: 'downloaded' } | { name: 'removed' } | { name: 'blocked' } | { name: 'explore' } | { name: 'charts' } | { name: 'radio' } | { name: 'mix' } | { name: 'assistant' };
 
 export interface TrackMenu { x: number; y: number; item: Item; onRemove?: () => void; removeLabel?: string }
 
@@ -61,6 +61,12 @@ class AppStore {
   }
   /** Full-screen visualizer (true window full screen). */
   vizFull = $state(false);
+  /** Phone mode: compact phone-style player window (src/lib/phone.ts). */
+  phone = $state(false);
+  /** Phone mode: window kept above other windows. */
+  phonePin = $state(false);
+  /** Phone mode: the "Up next" sheet is open. */
+  phoneQueue = $state(false);
   /** Track dragged from a list (dropped on a sidebar playlist). */
   dragItem: Item | null = null;
   cachedTick = $state(0);
@@ -248,6 +254,9 @@ class PlayerStore {
   liked = $state<Record<string, boolean>>({});
   fav = $state<Record<string, boolean>>({});
   keep = $state<Record<string, boolean>>({});
+  /** Disliked songs: hidden, never queued, never downloaded. */
+  blocked = $state<Record<string, boolean>>({});
+  private ok = (i: Item) => !!i.videoId && !this.blocked[i.videoId];
   /** Tracks YouTube refuses here (region/rights): greyed out and skipped. */
   unavailable = $state<Record<string, string>>({});
   /** Collection (album/playlist/artist/mix key) the queue was started from. */
@@ -292,11 +301,12 @@ class PlayerStore {
   }
 
   async playList(items: Item[], start = 0, source: string | null = null) {
-    const playable = items.filter((i) => i.videoId);
+    const playable = items.filter(this.ok);
     if (!playable.length) return;
     this.source = source;
     const startItem = items[start];
     let idx = startItem ? playable.indexOf(startItem) : 0;
+    if (idx < 0 && startItem) idx = Math.max(0, playable.findIndex((p) => items.indexOf(p) > start));
     if (idx < 0) idx = 0;
     this.queue = playable;
     await this.playAt(idx);
@@ -349,7 +359,7 @@ class PlayerStore {
   }
 
   addToQueue(items: Item[], next = false) {
-    const playable = items.filter((i) => i.videoId);
+    const playable = items.filter(this.ok);
     if (!playable.length) return;
     if (this.index < 0) { this.playList(playable, 0); return; }
     const q = [...this.queue];
@@ -402,7 +412,7 @@ class PlayerStore {
     try {
       const more = await api.upNext(seed.videoId);
       const have = new Set([...this.queue.map((q) => q.videoId), ...this.recentIds]);
-      const add = more.filter((m) => m.videoId && !have.has(m.videoId));
+      const add = more.filter((m) => this.ok(m) && !have.has(m.videoId));
       if (add.length) this.queue = [...this.queue, ...add.slice(0, fromStart ? 40 : 25)];
     } catch (e) {
       api.log('warn', `radio failed: ${errText(e)}`);
@@ -421,14 +431,14 @@ class PlayerStore {
 
   next() {
     if (!this.queue.length) return;
+    const okAt = (i: number) => this.ok(this.queue[i]);
     if (this.shuffle && this.queue.length > 1) {
-      let r = this.index;
-      while (r === this.index) r = Math.floor(Math.random() * this.queue.length);
-      this.playAt(r);
+      const pool = this.queue.map((_, i) => i).filter((i) => i !== this.index && okAt(i));
+      if (pool.length) this.playAt(pool[Math.floor(Math.random() * pool.length)]);
       return;
     }
-    if (this.index + 1 < this.queue.length) this.playAt(this.index + 1);
-    else if (this.repeat === 'all') this.playAt(0);
+    for (let i = this.index + 1; i < this.queue.length; i++) if (okAt(i)) { this.playAt(i); return; }
+    if (this.repeat === 'all') { const i = this.queue.findIndex((q) => this.ok(q)); if (i >= 0) this.playAt(i); }
   }
 
   prev() {
@@ -512,6 +522,30 @@ class PlayerStore {
     this.fav = { ...this.fav, [id]: on };
     try { await api.favoriteSet($state.snapshot(it) as Item, on); app.toast(on ? 'Added to Favorites' : 'Removed from Favorites', 'success'); app.playlistsTick++; }
     catch (e) { this.fav = { ...this.fav, [id]: !on }; app.toast(errText(e), 'error'); }
+  }
+
+  /** Dislike: never plays again, hidden from lists, never downloaded. Undo from Settings > Disliked songs. */
+  async toggleBlock(item?: Item) {
+    const it = item ?? this.current;
+    if (!it?.videoId) return;
+    const id = it.videoId;
+    const on = !this.blocked[id];
+    this.blocked = { ...this.blocked, [id]: on };
+    if (on) {
+      if (this.fav[id]) this.fav = { ...this.fav, [id]: false };
+      if (this.liked[id]) this.liked = { ...this.liked, [id]: false };
+    }
+    try {
+      await api.blockSet($state.snapshot(it) as Item, on);
+      app.toast(on ? `Disliked "${it.title}" - it will not play again` : `"${it.title}" can play again`, 'success');
+      app.playlistsTick++;
+    } catch (e) { this.blocked = { ...this.blocked, [id]: !on }; app.toast(errText(e), 'error'); return; }
+    if (on) {
+      const wasCurrent = this.current?.videoId === id;
+      const q = this.queue.filter((x, i) => x.videoId !== id || i === this.index);
+      if (wasCurrent) { this.queue = q; this.next(); if (this.current?.videoId === id) this.pause(); }
+      else { const cur = this.current; this.queue = q; this.index = cur ? q.indexOf(cur) : -1; }
+    }
   }
 
   async toggleKeep(item: Item) {

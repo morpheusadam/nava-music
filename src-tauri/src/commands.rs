@@ -45,7 +45,12 @@ pub fn bootstrap(st: S<'_>) -> Bootstrap {
     }
 }
 
-fn mark_cached(st: &AppState, items: &mut [Item]) {
+/// Drops disliked (blocked) songs and marks the cached ones.
+fn mark_cached(st: &AppState, items: &mut Vec<Item>) {
+    let blocked = st.library.blocked_set();
+    if !blocked.is_empty() {
+        items.retain(|i| !i.video_id.as_ref().is_some_and(|v| blocked.contains(v)));
+    }
     let ids: Vec<String> = items.iter().filter_map(|i| i.video_id.clone()).collect();
     let cached = st.cache.cached_ids(&ids);
     for i in items.iter_mut() {
@@ -355,6 +360,7 @@ pub fn save_settings(st: S<'_>, settings: Settings) -> Settings {
         }
     }
     s.save();
+    crate::ai::mcp::write_discovery(st.port, &st.token, s.ai.mcp);
     s.clone()
 }
 
@@ -528,6 +534,9 @@ pub async fn like_track(st: S<'_>, item: Item, like: bool) -> R<()> {
         return Ok(()); // local files: liked locally only (already on disk, never sent to YouTube)
     }
     st.cache.upsert_meta(&item);
+    if like {
+        st.library.set_blocked(&item, false); // liking a disliked song lifts the block
+    }
     if like && st.settings.read().auto_save_liked {
         st.downloads.enqueue_to(vec![item.clone()], "mp3", Some("Liked"), true);
     }
@@ -542,7 +551,7 @@ pub async fn like_track(st: S<'_>, item: Item, like: bool) -> R<()> {
 /// Exports every liked song as MP3 into <download dir>\Liked, skipping files that exist.
 #[tauri::command]
 pub async fn sync_liked_mp3(st: S<'_>) -> R<usize> {
-    let c = liked_songs(st.clone()).await?;
+    let c = liked_songs(st.clone()).await?; // already without disliked songs
     Ok(st.downloads.enqueue_to(c.tracks, "mp3", Some("Liked"), true))
 }
 
@@ -565,7 +574,11 @@ pub async fn rate_track(st: S<'_>, video_id: String, like: bool) -> R<()> {
 #[tauri::command]
 pub fn download_tracks(st: S<'_>, tracks: Vec<Item>, format: Option<String>) -> usize {
     let fmt = format.unwrap_or_else(|| st.settings.read().download_format.clone());
-    let tracks: Vec<Item> = tracks.into_iter().filter(|t| !t.video_id.as_deref().is_some_and(crate::library::is_local)).collect();
+    let blocked = st.library.blocked_set();
+    let tracks: Vec<Item> = tracks
+        .into_iter()
+        .filter(|t| !t.video_id.as_deref().is_some_and(|v| crate::library::is_local(v) || blocked.contains(v)))
+        .collect();
     st.downloads.enqueue(tracks, &fmt)
 }
 
@@ -741,6 +754,8 @@ pub fn history_record(st: S<'_>, item: Item, started: i64, played_ms: i64, compl
 #[tauri::command]
 pub fn last_listened(st: S<'_>) -> Vec<crate::history::HistoryEntry> {
     let mut v = st.library.last_listened(300);
+    let blocked = st.library.blocked_set();
+    v.retain(|h| !h.item.video_id.as_ref().is_some_and(|x| blocked.contains(x)));
     let ids: Vec<String> = v.iter().filter_map(|h| h.item.video_id.clone()).collect();
     let cached = st.cache.cached_ids(&ids);
     for h in v.iter_mut().filter(|h| h.item.kind != "local") {
@@ -773,6 +788,39 @@ pub fn favorite_ids(st: S<'_>) -> Vec<String> {
 #[tauri::command]
 pub fn favorite_set(st: S<'_>, item: Item, on: bool) {
     st.library.set_favorite(&item, on);
+}
+
+// ---------------------------------------------------------------- dislike (block)
+
+#[tauri::command]
+pub fn blocked_ids(st: S<'_>) -> Vec<String> {
+    st.library.blocked_ids()
+}
+
+#[tauri::command]
+pub fn blocked_list(st: S<'_>) -> Vec<Item> {
+    st.library.blocked()
+}
+
+/// Dislike: hidden everywhere in Nava, never queued or downloaded, unstarred and unliked;
+/// also a YouTube Music dislike when signed in (better recommendations).
+#[tauri::command]
+pub async fn block_set(st: S<'_>, item: Item, on: bool) -> R<()> {
+    let Some(vid) = item.video_id.clone() else { return Err("This item cannot be disliked.".into()) };
+    st.library.set_blocked(&item, on);
+    if crate::library::is_local(&vid) || vid.starts_with("radio:") {
+        return Ok(());
+    }
+    let was_liked = st.cache.liked_ids().contains(&vid);
+    if on && was_liked {
+        st.cache.set_like(&item, false);
+    }
+    if st.auth.status().signed_in {
+        if let Err(err) = st.yt.dislike(&vid, on).await {
+            tracing::warn!("YouTube dislike sync failed for {vid}: {err}");
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

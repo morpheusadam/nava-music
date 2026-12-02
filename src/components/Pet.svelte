@@ -24,6 +24,7 @@
 
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { fade } from 'svelte/transition';
   import sheet from '../assets/pets/oneko.gif';
   import { app, player } from '../lib/state.svelte';
   import { artistsText } from '../lib/api';
@@ -32,10 +33,11 @@
   import { MoodGate, BeatTracker, audioScores, keywordScores, lyricsScores, blend, moodLyrics, MOOD_EMOJI, type Mood, type Scores } from '../lib/mood';
   import { sponsors, type SponsorSlot } from '../lib/sponsors.svelte';
 
+  let { compact = false }: { compact?: boolean } = $props();
   const cfg = $derived(app.settings?.pet);
   const low = $derived(!!app.settings?.performance?.lowResource);
   const kind = $derived(PET_KINDS.find((k) => k.id === cfg?.kind) ?? PET_KINDS[0]);
-  const scale = $derived(Math.min(3, Math.max(0.75, cfg?.size ?? 1)));
+  const scale = $derived(Math.min(3, Math.max(0.75, cfg?.size ?? 1)) * (compact ? 0.75 : 1));
   const reactive = $derived(cfg?.moodReactive !== false && !low);
   const PX = 2; // one sprite pixel = 2 css px at size 1
   const w = $derived(kind.neko ? 32 * scale : SPRITE_W * PX * scale);
@@ -215,7 +217,7 @@
 
 <svelte:window onmousemove={onMove} />
 
-<div class="petbox" bind:this={box} aria-hidden="true">
+<div class="petbox" bind:this={box} aria-hidden="true" in:fade|global={{ duration: 350 }} out:fade|global={{ duration: 700 }}>
   <div class="wrap" style:left="{x}px" style:width="{w}px">
     {#if mood === 'sad' && player.playing && !low}<span class="cloud">🌧️</span>{/if}
     {#if bubble}<span class="bubble">{bubble}</span>{/if}

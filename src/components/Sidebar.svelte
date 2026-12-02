@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Star, Heart, History, FolderOpen, HardDriveDownload, ListMusic, Plus, ChevronDown, Sparkles, PanelLeftClose, PanelLeftOpen, CirclePlay, ArchiveRestore, Disc3, Shapes, TrendingUp, RadioTower, Server, Shuffle } from '@lucide/svelte';
+  import { Star, Heart, History, FolderOpen, HardDriveDownload, ListMusic, Plus, ChevronDown, Sparkles, PanelLeftClose, PanelLeftOpen, CirclePlay, ArchiveRestore, Disc3, Shapes, TrendingUp, RadioTower, Server, Shuffle, ThumbsDown, Bot } from '@lucide/svelte';
   import { app, player } from '../lib/state.svelte';
   import { api, errText, type Item, type PlaylistInfo } from '../lib/api';
   import SponsorSidebar from './sponsor/SponsorSidebar.svelte';
@@ -9,6 +9,7 @@
     { name: 'explore', label: 'Genres & moods', icon: Shapes },
     { name: 'charts', label: 'Top charts', icon: TrendingUp },
     { name: 'radio', label: 'Radio', icon: RadioTower },
+    { name: 'assistant', label: 'Assistant', icon: Bot },
   ] as const;
   const lib = [
     { name: 'mix', label: 'MIX', icon: Shuffle },
@@ -156,6 +157,11 @@
     {#if app.removedCount > 0}
       <button class="nav removed" class:active={isView('removed')} title="Songs Smart cleanup removed - restore with one click" onclick={() => app.go({ name: 'removed' })}>
         <ArchiveRestore size={16} />{#if !collapsed}<span>Removed by cleanup</span><span class="n">{app.removedCount}</span>{/if}
+      </button>
+    {/if}
+    {#if Object.values(player.blocked).some(Boolean)}
+      <button class="nav removed" class:active={isView('blocked')} title="Songs you disliked - they never play" onclick={() => app.go({ name: 'blocked' })}>
+        <ThumbsDown size={16} />{#if !collapsed}<span>Disliked songs</span><span class="n">{Object.values(player.blocked).filter(Boolean).length}</span>{/if}
       </button>
     {/if}
     <button class="nav support" title="Support Nava" aria-label="Support Nava" onclick={() => app.openSupport()}><Heart size={14} />{#if !collapsed}<span>Support Nava</span>{/if}</button>

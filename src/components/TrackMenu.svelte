@@ -2,9 +2,9 @@
   import { onMount, tick } from 'svelte';
   import {
     Play, ListStart, ListPlus, Radio, ListMusic, Plus, Star, Heart, Pin, Download, FileAudio,
-    MicVocal, UserRound, Disc3, Mic2, Link, FolderOpen, Trash2, ChevronRight, Sparkles,
+    MicVocal, UserRound, Disc3, Mic2, Link, FolderOpen, Trash2, ChevronRight, Sparkles, ThumbsDown, Tags, Check,
   } from '@lucide/svelte';
-  import { api, errText, isLocal, isLocalFile, type Item, type PlaylistInfo } from '../lib/api';
+  import { api, errText, isLocal, isLocalFile, GENRES, type Item, type PlaylistInfo } from '../lib/api';
   import { app, player } from '../lib/state.svelte';
   import { downloads } from '../lib/downloads.svelte';
 
@@ -17,6 +17,9 @@
   let el = $state<HTMLDivElement>();
   let sub = $state<HTMLDivElement>();
   let subOpen = $state(false);
+  let gsub = $state<HTMLDivElement>();
+  let genreOpen = $state(false);
+  let genre = $state('');
   let lists = $state<PlaylistInfo[] | null>(null);
   let pos = $state({ x: 0, y: 0 });
   let subLeft = $state(false);
@@ -40,8 +43,18 @@
   }
   onMount(() => { place(); });
 
+  async function openGenre(focus = false) {
+    genreOpen = true; subOpen = false;
+    if (!genre) api.favoriteGenres().then((g) => { genre = g[vid] ?? ''; }).catch(() => {});
+    await tick();
+    if (focus) gsub?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
+  }
+  function setGenre(g: string) {
+    run(async () => { await api.genreSet(vid, g); app.playlistsTick++; app.toast(`Style set to ${GENRES.find((x) => x.id === g)?.label}`, 'success'); });
+  }
+
   async function openSub(focus = false) {
-    subOpen = true;
+    subOpen = true; genreOpen = false;
     if (!lists) { try { lists = (await api.playlists()).filter((p) => !p.smart); } catch { lists = []; } }
     await tick();
     if (focus) sub?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
@@ -49,8 +62,9 @@
 
   function items(root: HTMLElement | undefined) { return root ? [...root.querySelectorAll<HTMLElement>(':scope > [role=menuitem], :scope > .row > [role=menuitem]')] : []; }
 
-  function onKey(e: KeyboardEvent, root: 'main' | 'sub') {
-    const box = root === 'main' ? el : sub;
+  function onKey(e: KeyboardEvent, root: 'main' | 'sub' | 'genre') {
+    const box = root === 'main' ? el : root === 'sub' ? sub : gsub;
+    const back0 = () => { const wasGenre = root === 'genre'; subOpen = false; genreOpen = false; el?.querySelector<HTMLElement>(wasGenre ? '[data-gsub]' : '[data-sub]')?.focus(); };
     const list = items(box);
     const i = list.indexOf(document.activeElement as HTMLElement);
     const fwd = rtl ? 'ArrowLeft' : 'ArrowRight';
@@ -59,9 +73,10 @@
     else if (e.key === 'ArrowUp') { e.preventDefault(); list[(i - 1 + list.length) % list.length]?.focus(); }
     else if (e.key === 'Home') { e.preventDefault(); list[0]?.focus(); }
     else if (e.key === 'End') { e.preventDefault(); list[list.length - 1]?.focus(); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (root === 'sub') { subOpen = false; el?.querySelector<HTMLElement>('[data-sub]')?.focus(); } else close(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (root !== 'main') back0(); else close(); }
     else if (e.key === fwd && root === 'main' && (document.activeElement as HTMLElement)?.dataset.sub !== undefined) { e.preventDefault(); openSub(true); }
-    else if (e.key === back && root === 'sub') { e.preventDefault(); subOpen = false; el?.querySelector<HTMLElement>('[data-sub]')?.focus(); }
+    else if (e.key === fwd && root === 'main' && (document.activeElement as HTMLElement)?.dataset.gsub !== undefined) { e.preventDefault(); openGenre(true); }
+    else if (e.key === back && root !== 'main') { e.preventDefault(); back0(); }
     else if (e.key === 'Tab') { e.preventDefault(); }
   }
 
@@ -110,6 +125,16 @@
   <button role="menuitem" onclick={() => run(async () => { if (player.current?.videoId !== vid) await player.playList([it], 0); app.lyricsOnly = true; app.nowPlayingOpen = true; })}><MicVocal size={16} /> {player.current?.videoId === vid ? 'Lyrics' : 'Play with lyrics'}</button>
     <button role="menuitem" onclick={() => run(() => player.toggleFavorite(it))}><Star size={16} fill={player.fav[vid] ? 'currentColor' : 'none'} /> {player.fav[vid] ? 'Remove from Favorites' : 'Add to Favorites'}</button>
   <button role="menuitem" onclick={() => run(() => player.toggleLike(it))}><Heart size={16} fill={player.liked[vid] ? 'currentColor' : 'none'} /> {player.liked[vid] ? 'Unlike' : 'Like'}</button>
+  {#if player.fav[vid] && !local}
+    <div class="row" role="none" onmouseenter={() => openGenre()} onmouseleave={() => (genreOpen = false)}>
+      <button role="menuitem" data-gsub aria-haspopup="menu" aria-expanded={genreOpen} onclick={() => openGenre(true)}><Tags size={16} /> Set style <span class="chev"><ChevronRight size={15} /></span></button>
+      {#if genreOpen}
+        <div class="menu sub" class:left={subLeft} bind:this={gsub} role="menu" tabindex="-1" aria-label="Set style" onkeydown={(e) => onKey(e, 'genre')}>
+          {#each GENRES as g (g.id)}<button role="menuitem" onclick={() => setGenre(g.id)}>{#if genre === g.id}<Check size={16} />{:else}<span class="dot"></span>{/if} {g.label}</button>{/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
   <button role="menuitem" onclick={() => run(() => player.toggleKeep(it))}><Pin size={16} fill={player.keep[vid] ? 'currentColor' : 'none'} /> {player.keep[vid] ? 'Allow auto-remove' : 'Never auto-remove'}</button>
   {#if !local}
     <hr />
@@ -122,6 +147,10 @@
   <button role="menuitem" onclick={showLyrics}><Mic2 size={16} /> Show lyrics</button>
   {#if !local}<button role="menuitem" onclick={copyLink}><Link size={16} /> Copy link</button>{/if}
   {#if isLocalFile(it) || downloaded}<button role="menuitem" onclick={() => run(() => api.revealTrack(it))}><FolderOpen size={16} /> Show in folder</button>{/if}
+  {#if !vid.startsWith('radio:')}
+    <hr />
+    <button role="menuitem" class="danger" onclick={() => run(() => player.toggleBlock(it))}><ThumbsDown size={16} /> {player.blocked[vid] ? 'Remove dislike' : 'Dislike - never play again'}</button>
+  {/if}
   {#if m.onRemove}
     <hr />
     <button role="menuitem" class="danger" onclick={() => run(m.onRemove!)}><Trash2 size={16} /> {m.removeLabel ?? 'Remove'}</button>
@@ -152,5 +181,6 @@
   .row { position: relative; }
   .sub { position: absolute; top: -6px; left: calc(100% + 4px); max-height: 50vh; overflow-y: auto; }
   .sub.left { left: auto; right: calc(100% + 4px); }
+  .dot { width: 16px; flex: none; }
   .note { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--subtle); padding: 6px 10px 2px; }
 </style>

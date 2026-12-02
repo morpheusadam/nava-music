@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Radar, Plus, Trash2, Check, Copy, LogIn, LogOut, ExternalLink, Activity, Sparkles, ArchiveRestore, Search, UserRound, Network, Play, MicVocal, Library, Server, HardDriveDownload, Palette, Cat, Info, RotateCcw, X, SlidersHorizontal, Gauge } from '@lucide/svelte';
+  import { Radar, Plus, Trash2, Check, Copy, LogIn, LogOut, ExternalLink, Activity, Sparkles, ArchiveRestore, Search, UserRound, Network, Play, MicVocal, Library, Server, HardDriveDownload, Palette, Cat, Info, RotateCcw, X, SlidersHorizontal, Gauge, ThumbsDown, Bot, DatabaseBackup } from '@lucide/svelte';
   import { api, errText, fmtBytes, type CacheStats, type BrowserChoice, type CleanupRules, type VisualizerSettings, type DeviceCode, type ProxyProfile, type ProxyTest } from '../lib/api';
   import { app, ACCENTS } from '../lib/state.svelte';
   import VizPicker from '../components/VizPicker.svelte';
@@ -8,6 +8,8 @@
   import PetSettings from '../components/settings/PetSettings.svelte';
   import ServersSettings from '../components/settings/ServersSettings.svelte';
   import SoundSettings from '../components/settings/SoundSettings.svelte';
+  import AiSettings from '../components/settings/AiSettings.svelte';
+  import BackupSettings from '../components/settings/BackupSettings.svelte';
   import AboutSettings from '../components/settings/AboutSettings.svelte';
   import { defaultSound } from '../lib/audiofx';
   import type { Settings as SettingsT } from '../lib/api';
@@ -27,6 +29,8 @@
     { id: 'appearance', label: 'Appearance', icon: Palette, kw: 'appearance theme accent color colour mint pink pomegranate visualizer sensitivity auto gain style tray window close' },
     { id: 'pet', label: 'Pet', icon: Cat, kw: 'pet cat neko oneko shiba fox kitsune tanuki panda bunny penguin hamster mochi dragon mood desktop companion size chase mouse' },
     { id: 'performance', label: 'Performance', icon: Gauge, kw: 'performance low resource mode cpu ram memory battery fps frame rate light fast' },
+    { id: 'ai', label: 'AI assistant', icon: Bot, kw: 'ai assistant chat gemini model provider mcp claude desktop cursor agent control api' },
+    { id: 'backup', label: 'Backup', icon: DatabaseBackup, kw: 'backup restore export import save settings favourites favorites playlists history liked disliked radio files merge replace folder' },
     { id: 'about', label: 'About', icon: Info, kw: 'about version nava credits licence license update github telegram website developer support donate sponsor' },
   ] as const;
   type CatId = (typeof CATS)[number]['id'];
@@ -343,6 +347,7 @@
     <div class="addrow">
       <button class="btn" onclick={cleanupNow} disabled={cleaning}><Sparkles size={15} /> {cleaning ? 'Cleaning...' : 'Run now'}</button>
       <button class="btn" onclick={() => app.go({ name: 'removed' })}><ArchiveRestore size={15} /> Removed by cleanup{app.removedCount ? `  (${app.removedCount})` : ''}</button>
+      <button class="btn" onclick={() => app.go({ name: 'blocked' })}><ThumbsDown size={15} /> Disliked songs</button>
     </div>
     {#if app.auth.signedIn}<p class="subtle small">Removing a liked song also un-likes it on YouTube Music; Restore likes it again.</p>{/if}
   </section>
@@ -431,6 +436,18 @@
           </div>
           <small class="subtle">Animations pause by themselves while the window is minimized or hidden.</small>
         </section>
+      </div>
+    {/if}
+    {#if show('ai')}
+      <div class="group" id="set-ai">
+        <header class="ghead"><div><h2>AI assistant</h2><p class="muted small">Chat with Nava, and let other AI apps control it.</p></div></header>
+        <section class="card"><AiSettings /></section>
+      </div>
+    {/if}
+    {#if show('backup')}
+      <div class="group" id="set-backup">
+        <header class="ghead"><div><h2>Backup</h2><p class="muted small">Save your library and settings to a file, or restore them.</p></div></header>
+        <section class="card"><BackupSettings /></section>
       </div>
     {/if}
     {#if show('about')}

@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::net::Net;
 
-const GEMINI_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
+pub const GEMINI_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
 const FREE_URL: &str = "https://translate.googleapis.com/translate_a/single";
 const FREE_CHARS: usize = 1800;
 pub const MODELS: [&str; 4] = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"];
@@ -129,11 +129,11 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
     f(s)
 }
 
-fn cooling(model: &str, key: &str) -> bool {
+pub fn cooling(model: &str, key: &str) -> bool {
     with(|s| s.cool.get(&(model.to_string(), fingerprint(key))).is_some_and(|t| *t > Instant::now()))
 }
 
-fn cooldown(model: &str, key: &str, secs: f64) {
+pub fn cooldown(model: &str, key: &str, secs: f64) {
     with(|s| {
         s.cool.insert((model.to_string(), fingerprint(key)), Instant::now() + Duration::from_secs_f64(secs));
     });

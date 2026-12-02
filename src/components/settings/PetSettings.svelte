@@ -14,6 +14,10 @@
   <span><b>Show the pet</b><small>A little pixel friend walks on top of the player bar, follows your mouse there and naps when the music stops. Click it to pet it.</small></span>
   <input type="checkbox" class="switch" checked={p.enabled} onchange={(e) => set({ enabled: (e.target as HTMLInputElement).checked })} />
 </label>
+<label class="row-toggle">
+  <span><b>Smart mode</b><small>The pet is not always there: it drops by when a song starts, when you like a song or when you come back after a break, stays a minute or two, then leaves for 3-15 minutes (longer while you are typing a lot).</small></span>
+  <input type="checkbox" class="switch" checked={!!p.smart} onchange={(e) => set({ smart: (e.target as HTMLInputElement).checked })} />
+</label>
 <div class="block">
   <b>Pet</b>
   <div class="kinds">

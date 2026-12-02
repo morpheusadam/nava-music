@@ -1,10 +1,11 @@
 <script lang="ts">
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { Minus, Square, Copy, X, ChevronLeft, ChevronRight, Search, Globe, Download, Settings, UserRound, Bell } from '@lucide/svelte';
+  import { Minus, Square, Copy, X, ChevronLeft, ChevronRight, Search, Globe, Download, Smartphone, Settings, UserRound, Bell } from '@lucide/svelte';
   import { app } from '../lib/state.svelte';
   import logo from '../assets/logo.png';
   import { downloads } from '../lib/downloads.svelte';
   import { api, errText } from '../lib/api';
+  import { enterPhone } from '../lib/phone';
 
   const win = getCurrentWindow();
   let maximized = $state(false);
@@ -37,6 +38,7 @@
 <header class="titlebar" data-tauri-drag-region>
   <div class="brand" data-tauri-drag-region>
     <img class="logo" src={logo} alt="" width="22" height="22" draggable="false" data-tauri-drag-region /><span class="wordmark" data-tauri-drag-region>Nava</span>
+    <button class="icon-btn sm phone-btn" aria-label="Phone mode" title="Phone mode" onclick={() => enterPhone()}><Smartphone size={16} /></button>
   </div>
   <nav class="nav" aria-label="Navigation and search" data-tauri-drag-region>
     <button class="icon-btn sm hist" aria-label="Back" title="Back (Alt+Left)" disabled={!app.history.length && !app.nowPlayingOpen} onclick={() => app.back()}><ChevronLeft size={18} /></button>
@@ -83,6 +85,7 @@
   }
   .brand { display: flex; align-items: center; gap: 9px; width: var(--sidebar); height: 100%; padding-inline-start: 20px; flex: none; background: var(--sidebar-bg); border-inline-end: 1px solid var(--border); transition: width 0.2s var(--ease); overflow: hidden; }
   .logo { width: 22px; height: 22px; border-radius: 6px; flex: none; }
+  .phone-btn { flex: none; margin-inline-start: 2px; }
   .wordmark { font-family: var(--font-display); font-weight: 800; font-size: 20px; letter-spacing: -0.01em; color: var(--text); }
   .nav { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 100%; padding-inline-start: 12px; }
   .hist { background: var(--surface); border-radius: 50%; }

@@ -20,7 +20,9 @@ pub fn init_schema(c: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS cleanup_removed (
             id INTEGER PRIMARY KEY AUTOINCREMENT, track_id TEXT NOT NULL, source TEXT NOT NULL, idx INTEGER NOT NULL DEFAULT 0,
             item_json TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS lib_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS lib_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS blocked (track_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS track_genre (track_id TEXT PRIMARY KEY, genre TEXT NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL);",
     )?;
     Ok(())
 }
@@ -215,6 +217,45 @@ impl Library {
 
     pub fn favorites(&self) -> Vec<Item> {
         self.favorite_ids().iter().filter_map(|id| self.item_for(id)).collect()
+    }
+
+    // ------------------------------------------------------------ dislike (blocked) + genres
+
+    /// Dislike: the song is hidden everywhere, never queued and never downloaded. Also drops its star.
+    pub fn set_blocked(&self, item: &Item, on: bool) {
+        let Some(id) = tid(item) else { return };
+        self.remember(item, false);
+        let db = self.db.lock();
+        if on {
+            let _ = db.execute("INSERT OR IGNORE INTO blocked(track_id,at) VALUES(?1,?2)", params![id, now() as i64]);
+            let _ = db.execute("DELETE FROM favorites WHERE track_id=?1", [id]);
+        } else {
+            let _ = db.execute("DELETE FROM blocked WHERE track_id=?1", [id]);
+        }
+    }
+
+    pub fn blocked_ids(&self) -> Vec<String> {
+        self.ids("SELECT track_id FROM blocked ORDER BY at DESC")
+    }
+
+    pub fn blocked_set(&self) -> std::collections::HashSet<String> {
+        self.blocked_ids().into_iter().collect()
+    }
+
+    pub fn blocked(&self) -> Vec<Item> {
+        self.blocked_ids().iter().filter_map(|id| self.item_for(id)).collect()
+    }
+
+    pub fn genre_of(&self, id: &str) -> Option<(String, String)> {
+        self.db.lock().query_row("SELECT genre, source FROM track_genre WHERE track_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten()
+    }
+
+    pub fn set_genre(&self, id: &str, genre: &str, source: &str) {
+        let _ = self.db.lock().execute(
+            "INSERT INTO track_genre(track_id,genre,source,at) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(track_id) DO UPDATE SET genre=?2, source=?3, at=?4",
+            params![id, genre, source, now() as i64],
+        );
     }
 
     pub fn set_keep(&self, item: &Item, on: bool) {

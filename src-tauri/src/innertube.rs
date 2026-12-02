@@ -979,6 +979,12 @@ impl InnerTube {
         self.post(ep, json!({ "target": { "videoId": video_id } }), "").await?;
         Ok(())
     }
+
+    pub async fn dislike(&self, video_id: &str, on: bool) -> Result<()> {
+        let ep = if on { "like/dislike" } else { "like/removelike" };
+        self.post(ep, json!({ "target": { "videoId": video_id } }), "").await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

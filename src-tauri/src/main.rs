@@ -1,7 +1,9 @@
 // Hide the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod auth;
+mod backup;
 mod browser_signin;
 mod history;
 mod import;
@@ -10,6 +12,7 @@ mod cache;
 mod charts;
 mod commands;
 mod downloads;
+mod genre;
 mod innertube;
 mod lyrics;
 mod media;
@@ -90,6 +93,19 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
+    // `nava.exe --mcp`: stdio MCP bridge to the running app (stdout carries JSON-RPC only).
+    if std::env::args().any(|a| a == "--mcp") {
+        ai::mcp::run_stdio_bridge();
+        return;
+    }
+    // Explicit AppUserModelID = tauri.conf.json identifier = the Start Menu shortcut's AUMID: Windows (SMTC media
+    // session, taskbar grouping) and shells such as Seelen UI then name/icon/group Nava as one app.
+    #[cfg(windows)]
+    unsafe {
+        if let Err(e) = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(windows::core::w!("app.nava.desktop")) {
+            eprintln!("AUMID: {e}");
+        }
+    }
     let _guard = init_logging();
     tracing::info!("Nava {} starting", env!("CARGO_PKG_VERSION"));
 
@@ -139,6 +155,8 @@ fn main() {
             });
             downloads.init(handle.clone(), &state);
             app.manage(state.clone());
+            ai::init(handle.clone());
+            ai::mcp::write_discovery(port, &state.token, state.settings.read().ai.mcp);
             tauri::async_runtime::spawn(server::serve(listener, state.clone()));
             tracing::info!("loopback server on 127.0.0.1:{port}");
             tracing::debug!("loopback token {}", state.token);
@@ -224,8 +242,22 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::mix_build,
+            ai::ai_chat,
+            ai::ai_now,
+            ai::ai_info,
+            backup::backup_export,
+            backup::backup_import,
+            backup::backup_inspect,
+            backup::backup_list,
+            backup::backup_pick,
             charts::charts_page,
             charts::chart_list,
+            charts::chart_pick,
+            genre::favorite_genres,
+            genre::genre_set,
+            commands::blocked_ids,
+            commands::blocked_list,
+            commands::block_set,
             radio::radio_artist,
             radio::radio_moods,
             radio::radio_mood,

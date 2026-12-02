@@ -38,7 +38,15 @@ export interface Settings {
   downloadFormat: 'opus' | 'mp3'; closeToTray: boolean; accent: string; language: string;
   oauthClientId: string; volume: number; autoSaveLiked: boolean; translateLyrics: boolean; lyricsUseDualyrics: boolean; localFolders: string[];
   signinBrowser: string; cleanup: CleanupRules; visualizer: VisualizerSettings; pet: PetSettings; performance: PerformanceSettings; mix: MixSources; showSponsors: boolean; servers: ServerCfg[]; sound: SoundSettings;
+  ai: AiSettings; backup: BackupSettings;
 }
+export interface AiSettings { provider: string; model: string; mcp: boolean }
+export interface BackupSettings { parts: string[]; dir: string }
+export interface ChatMsg { role: 'user' | 'assistant'; text: string }
+export interface ChatOut { text: string; tracks: Item[]; actions: string[]; provider: string; model: string }
+export interface AiInfo { providers: { id: string; name: string; available: boolean }[]; models: string[]; hasKeys: boolean; mcpUrl: string; mcpCommand: string }
+export interface BackupResult { path: string; bytes: number; parts: string[]; counts: Record<string, number> }
+export interface BackupInfo { path: string; name: string; bytes: number; created: number; version: number; parts: string[]; counts: Record<string, number> }
 export interface SrcTrack { title: string; artists: string[]; album: string; durationMs?: number | null; isrc?: string | null }
 export interface SrcList { name: string; tracks: SrcTrack[] }
 export interface ImportCand { item: Item; confidence: number }
@@ -65,7 +73,7 @@ export interface LyricLine { t: number; text: string }
 export interface Lyrics { synced?: string | null; plain?: string | null; lines?: LyricLine[]; source?: string }
 export interface PlaylistInfo { id: string; name: string; count: number; ytId?: string | null; thumbnail?: string | null; smart?: string | null; covers?: string[] }
 export type VizStyle = string;
-export interface PetSettings { enabled: boolean; kind: string; size: number; chaseMouse: boolean; moodReactive: boolean; debug: boolean }
+export interface PetSettings { enabled: boolean; kind: string; size: number; chaseMouse: boolean; moodReactive: boolean; debug: boolean; smart?: boolean }
 export interface PerformanceSettings { lowResource: boolean; vizFps: number }
 export interface MixSources { downloads: boolean; liked: boolean; favorites: boolean; history: boolean; server: boolean }
 export interface VisualizerSettings {
@@ -107,6 +115,14 @@ export const api = {
   geminiStatus: () => invoke<GeminiStatus>('gemini_status'),
   geminiKeysSet: (keys: string) => invoke<GeminiStatus>('gemini_keys_set', { keys }),
   geminiKeysClear: () => invoke<GeminiStatus>('gemini_keys_clear'),
+  aiChat: (messages: ChatMsg[]) => invoke<ChatOut>('ai_chat', { messages }),
+  aiNow: (item: Item | null, playing: boolean, queueLen: number) => invoke<void>('ai_now', { item, playing, queueLen }),
+  aiInfo: () => invoke<AiInfo>('ai_info'),
+  backupExport: (parts: string[], path: string | null) => invoke<BackupResult>('backup_export', { parts, path }),
+  backupImport: (path: string, parts: string[], mode: 'merge' | 'replace') => invoke<BackupResult>('backup_import', { path, parts, mode }),
+  backupInspect: (path: string) => invoke<BackupInfo>('backup_inspect', { path }),
+  backupList: () => invoke<BackupInfo[]>('backup_list'),
+  backupPick: (save: boolean) => invoke<string | null>('backup_pick', { save }),
   geminiTest: () => invoke<{ key: string; ok: boolean; message: string }[]>('gemini_test'),
   localScan: () => invoke<ScanResult>('local_scan'),
   localTracks: (query?: string) => invoke<Item[]>('local_tracks', { query: query || null }),
@@ -165,6 +181,12 @@ export const api = {
   mixBuild: (phase: 'fast' | 'more', seen: string[]) => invoke<Item[]>('mix_build', { phase, seen }),
   favoriteIds: () => invoke<string[]>('favorite_ids'),
   favoriteSet: (item: Item, on: boolean) => invoke<void>('favorite_set', { item, on }),
+  favoriteGenres: () => invoke<Record<string, string>>('favorite_genres'),
+  genreSet: (videoId: string, genre: string) => invoke<void>('genre_set', { videoId, genre }),
+  blockedIds: () => invoke<string[]>('blocked_ids'),
+  blockedList: () => invoke<Item[]>('blocked_list'),
+  blockSet: (item: Item, on: boolean) => invoke<void>('block_set', { item, on }),
+  chartPick: (id: string, force?: boolean) => invoke<ChartList>('chart_pick', { id, force: force ?? false }),
   keepIds: () => invoke<string[]>('keep_ids'),
   keepSet: (item: Item, on: boolean) => invoke<void>('keep_set', { item, on }),
   downloadedTracks: () => invoke<Item[]>('downloaded_tracks'),
@@ -244,3 +266,12 @@ export function errText(e: unknown): string {
   if (e instanceof Error) return e.message;
   try { return JSON.stringify(e); } catch { return 'Unknown error'; }
 }
+
+/** Favourites styles (ids match the backend genre.rs buckets), in display order. */
+export const GENRES: { id: string; label: string }[] = [
+  { id: 'rap', label: 'Rap & Hip-Hop' }, { id: 'pop', label: 'Pop' }, { id: 'rock', label: 'Rock' }, { id: 'metal', label: 'Metal' },
+  { id: 'electronic', label: 'Electronic & Dance' }, { id: 'rnb', label: 'R&B & Soul' }, { id: 'classical', label: 'Classical' },
+  { id: 'instrumental', label: 'Instrumental (no vocals)' }, { id: 'soundtrack', label: 'Soundtrack' }, { id: 'jazz', label: 'Jazz & Blues' },
+  { id: 'chill', label: 'Chill & Lo-fi' }, { id: 'latin', label: 'Latin & Spanish' }, { id: 'folk', label: 'Folk & Country' },
+  { id: 'persian', label: 'Persian' }, { id: 'kurdish', label: 'Kurdish' }, { id: 'other', label: 'Other' },
+];
